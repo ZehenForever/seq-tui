@@ -1,0 +1,23 @@
+{
+  "banded": {"worn": "banded"},
+  "chieftain_cleaver": {"held": "broad square-ended cleaver braced with pale bone", "worn": "chieftain cleaver"},
+  "warcaller_cleaver": {"held": "iron cleaver with a short beard and a pale cord collar", "worn": "warcaller cleaver"},
+  "pate_cleaver": {"held": "dark cleaver with a bright edge and a thick stepped back", "worn": "pate cleaver"},
+  "wardens_bulwark": {"held": "dark round shield rimmed in pale bone", "worn": "wardens bulwark"},
+  "grimtusk_tuskblade": {"held": "sword with a guard of two curved boar tusks", "worn": "grimtusk tuskblade"},
+  "deserters_blade": {"held": "plain soldier's sword with a ring guard and a grey-wrapped grip", "worn": "deserters blade"},
+  "embroidered": {"worn": "embroidered"},
+  "knucklebone_crown": {"worn": "knucklebone crown"},
+  "plain": {"worn": ""},
+  "quilted": {"worn": "quilted"},
+  "ringed": {"worn": "ringed"},
+  "studded": {"worn": "studded"},
+  "worn": {"worn": "worn"},
+  "greycoat": {"worn": "long grey soldier's coat with a dark shoulder cape", "whole": true},
+  "grimtusk_mantle": {"worn": "boar-hide mantle with a ridge of dark bristles and tusk clasps", "whole": true},
+  "chiefs_mantle": {"worn": "dark hide mantle hung with strings of pale beads", "whole": true},
+  "deepdweller_hauberk": {"worn": "dark hide hauberk with bone plates on the shoulders", "whole": true},
+  "moundhide_hauberk": {"worn": "rust hide hauberk with dark studded shoulder flaps", "whole": true},
+  "gnarled": {"held": "gnarled staff of knotted, twisted wood", "worn": "gnarled"},
+  "lichen_cowl": {"worn": "hood ringed with tufts of pale lichen", "whole": true}
+}

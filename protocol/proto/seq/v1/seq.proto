@@ -1,0 +1,4469 @@
+// This file is part of the terminal version of SpielEngine Quest.
+// SPDX-License-Identifier: GPL-3.0-only
+
+// The SEQ client contract.
+//
+// Every connection speaks ClientMessage upward and ServerMessage downward, as
+// binary WebSocket frames. Evolution rules: a field number is
+// never reused or renumbered; a removed field is `reserved` by number and
+// name; new fields, events and intents are additive and need no new version;
+// clients ignore what they do not know. A breaking change bumps
+// protocol_version (Go: protocol.Version).
+//
+// The hello carries a credential and nothing about what kind of client
+// sent it. What a client is told of who drives a character is its Control.
+syntax = "proto3";
+
+package seq.v1;
+
+option go_package = "github.com/ZehenForever/seq-tui/protocol/seqv1;seqv1";
+
+// ---------------------------------------------------------------------------
+// Shared
+
+// Pos is a position in millimetres (ground X, Y and height Z).
+message Pos {
+  sint64 x = 1;
+  sint64 y = 2;
+  sint64 z = 3;
+}
+
+enum EntityKind {
+  ENTITY_KIND_UNSPECIFIED = 0;
+  ENTITY_KIND_CHARACTER = 1;
+  ENTITY_KIND_MOB = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Client to server
+
+message ClientMessage {
+  oneof body {
+    Hello hello = 1;
+    Select select = 2;
+    Intent intent = 3;
+    Resume resume = 4;
+    Ping ping = 5;
+    Logout logout = 6;
+    CreateCharacter create_character = 7;
+    Social social = 8;
+    SessionsRequest sessions = 9;
+    ListCharacters list_characters = 10;
+    ItemSearch item_search = 11;  // game masters only
+    ChangeBody change_body = 12;  // the owner's one free change of body
+    ItemDetailsRequest item_details = 13;  // an item's details by id, with the comparison
+    ReleaseLogRequest release_log = 14;  // the release log, a page at a time
+    ChangeHair change_hair = 15;  // the owner's change of hair, free and any time out of play
+    ChangeFace change_face = 16;  // the owner's change of face and skin tone, by hair's rules
+    AssignmentsRequest assignments = 17;  // the account's offline assignments: read, or bring one home
+    RegionMapRequest region_map = 18;  // the maps of the region's world zones, for a region view
+    ShowCharacter show_character = 19;  // show me this player: one in view the crowd leaves out
+    CrowdSize crowd_size = 20;  // send me fewer than the server's 24 others
+  }
+}
+
+// Hello opens a connection: the protocol version the client speaks and its
+// credential (a session token, or an agent credential). It does
+// not say what kind of client this is.
+message Hello {
+  uint32 protocol_version = 1;
+  string credential = 2;
+  // client is a label the client gives of itself ("seq-tui/0.9", "seq-mcp/0.3")
+  // for the server's session log. It is never shown to another player,
+  // never checked, and says nothing about whether a human or an agent plays.
+  string client = 3;
+  // features are the optional behaviours the client asks for. A
+  // client that asks for none is sent the messages of old, unchanged. The ones
+  // there are: "tick_frames" (one TickFrame for each tick that has anything to
+  // tell the client, in place of an event, an intent_result, door_states and a
+  // snapshot of their own, with self-view deltas in place of most snapshots
+  // after the first). A feature the server does not know is ignored, and the
+  // welcome lists the ones it will use.
+  repeated string features = 4;
+}
+
+// BodyType is the appearance of a player character's figure: a female or
+// a male body. It is cosmetic. No rule reads it, and it is neither an account's
+// gender nor a pronoun. A current server sends MALE or FEMALE for every player
+// character (a character from before it reads MALE); UNSPECIFIED on a player
+// character means a server that predates it. A figure with no authored body, as
+// every mob, carries none.
+// Control is who drives a player character: its
+// control state, derived by the server from the session that last drove it. A
+// person is the zero value, so a client that never reads the field, and a server
+// that predates it, shows what it showed before. Every other state is
+// labelled: Welcome.control_words carries the pack's words for each.
+enum Control {
+  // buf:lint:ignore ENUM_ZERO_VALUE_SUFFIX
+  CONTROL_PERSON = 0;      // a person: a human session (web, terminal, or "play as yourself")
+  CONTROL_PARTNER = 1;     // an agent, while a human session of the same account is connected
+  CONTROL_ON_ITS_OWN = 2;  // an agent, with no human session of the account connected
+  CONTROL_STAND_IN = 3;    // an agent playing the character's turns in a turn-based instance
+  CONTROL_ASSIGNMENT = 4;  // the server, carrying out an offline assignment
+}
+
+// ControlWords are the pack's words for one control state: tag is the
+// short label shown beside the name (nameplate, who, party) and whois the
+// sentence a whois card shows. The words come from the server, so every client
+// says the same thing.
+message ControlWords {
+  Control control = 1;
+  string tag = 2;
+  string whois = 3;
+}
+
+enum BodyType {
+  BODY_TYPE_UNSPECIFIED = 0;
+  BODY_TYPE_MALE = 1;
+  BODY_TYPE_FEMALE = 2;
+}
+
+// CreateCharacter makes a new character of the account: a name, a
+// class and a body, human only. It is sent after hello and before select, and
+// answered with character_created or an error (ERROR_CODE_CREATE_REFUSED). The
+// new character starts at level 1 in the gateway's starting space; select it
+// by the id the answer gives. An agent credential may play the characters it
+// created, besides those it was issued for.
+message CreateCharacter {
+  string name = 1;   // 3 to 16 letters; the character's id is the name in lower case
+  string class = 2;  // a class id: warrior, cleric, rogue, wizard, paladin or druid
+  // body_type is the body the character has. Unspecified, as from a client
+  // that predates it, is the server's default body (male). A body the server does
+  // not list (Welcome.bodies) is refused with "unknown_body".
+  BodyType body_type = 3;
+  // hair_style is the character's hair style, one of Welcome.hair_styles,
+  // offered to either body. Empty, as from a client that predates it, is the body's
+  // own default hair (the look characters had before hair styles). An id the server
+  // does not list is refused with "unknown_style".
+  string hair_style = 4;
+  // hair_colour is the character's hair colour, one of
+  // Welcome.hair_colours. Empty is the default colour (today's). An id the server
+  // does not list is refused with "unknown_colour".
+  string hair_colour = 5;
+  // face is the character's face, one of Welcome.faces. Empty is the
+  // client's default face. An id the server does not list is refused with
+  // "unknown_face".
+  string face = 6;
+  // skin_tone is the character's skin tone, one of Welcome.skin_tones
+  // by id. Empty is the default (today's skin). An id the server does not list is
+  // refused with "unknown_skin_tone".
+  string skin_tone = 7;
+  // beard is the character's beard, one of Welcome.beards, offered to
+  // either body. Empty, as from a client that predates it, is the default: the
+  // beard the character's face brings, if it brings one. An id the server does not
+  // list is refused with "unknown_beard".
+  string beard = 8;
+}
+
+// ListCharacters asks for the characters of the authenticated account.
+// It is sent after hello, before select (or without ever selecting), and is
+// answered with character_list. It has no fields.
+message ListCharacters {}
+
+// Select chooses the one character this connection plays. The session
+// is chosen by the client, survives a reconnect, and with the character and
+// an intent id identifies a command.
+message Select {
+  string character = 1;
+  string session = 2;
+}
+
+// Intent is something a character wants to do. intent_id is chosen by the
+// client and unique within the session; seq is the client's own submission
+// sequence within the session. The character and session are those of
+// the connection's Select.
+message Intent {
+  string intent_id = 1;
+  uint64 seq = 2;
+  oneof body {
+    Move move = 3;
+    Stop stop = 4;
+    SetTarget target = 5;
+    Attack attack = 6;
+    Loot loot = 7;
+    UseDoor use_door = 8;
+    Release release = 9;
+    InstanceOpen instance_open = 10;
+    TurnSubmit turn_submit = 11;
+    UseAbility use_ability = 12;
+    SetAbilitySlot set_slot = 13;
+    // The economy. None is a plan step.
+    Equip equip = 14;
+    Unequip unequip = 15;
+    Buy buy = 16;
+    Sell sell = 17;
+    Train train = 18;
+    BindPoint bind = 19;
+    BankItem bank_deposit = 20;
+    BankItem bank_withdraw = 21;
+    TradeOpen trade_open = 22;
+    TradeAdd trade_add = 23;
+    TradeRemove trade_remove = 24;
+    TradeConfirm trade_confirm = 25;
+    TradeCancel trade_cancel = 26;
+    // NPC dialogue and contracts. None is a plan step.
+    Talk talk = 27;
+    ContractAccept contract_accept = 28;
+    ContractAbandon contract_abandon = 29;
+    ContractTurnIn contract_turn_in = 30;
+    // The house companion. companion_stance and
+    // companion_order are plan steps; the rest are not.
+    CompanionSummon companion_summon = 31;
+    CompanionDismiss companion_dismiss = 32;
+    CompanionStance companion_stance = 33;
+    CompanionRole companion_role = 34;
+    CompanionOrder companion_order = 35;
+    // Quest chains. Not a plan step.
+    QuestDismiss quest_dismiss = 36;
+    // Sell every junk item at once.
+    SellJunk sell_junk = 37;
+    // Hold-to-walk. Not a plan step.
+    Walk walk = 38;
+    // Turn auto-retaliate on or off. Not a plan step.
+    AutoRetaliate auto_retaliate = 39;
+    // Consumables, bank slots and paid passage. Not plan steps.
+    UseItem use_item = 40;
+    BankExpand bank_expand = 41;
+    Travel travel = 42;
+    // Turn on the spot. Not a plan step.
+    Face face = 43;
+    // Directions and the destination. None is a plan step.
+    Directions directions = 44;
+    SetDestination set_destination = 45;
+    ClearDestination clear_destination = 46;
+    // Set AFK at once: the /afk command. Not a plan step.
+    Afk afk = 47;
+    // One instance at a time. Not plan steps: a turn-based instance
+    // takes them as they are.
+    InstanceLeave instance_leave = 48;
+    InstanceClose instance_close = 49;
+    // Rekindling: the two steps at the NPC the pack names. Not plan steps.
+    RekindlePreview rekindle_preview = 50;
+    RekindleConfirm rekindle_confirm = 51;
+    // Rekindling's boons: an ember's two steps at the same NPC. Not plan steps.
+    BoonPreview boon_preview = 52;
+    BoonConfirm boon_confirm = 53;
+    // The character's public_rekindling setting. Not a plan step.
+    RekindlePublic rekindle_public = 54;
+    // Rekindling's Echo: its two steps at the same NPC, for a
+    // character with none. Not plan steps.
+    EchoPreview echo_preview = 55;
+    EchoConfirm echo_confirm = 56;
+    // The character's show_headgear setting. Not a plan step.
+    ShowHeadgear show_headgear = 57;
+    // The turn-based stand-in handoff. Not a plan step.
+    Handoff handoff = 58;
+    // Declares the character on a client-side assignment, or no longer on one.
+    // Not a plan step.
+    OnAssignment on_assignment = 59;
+    // Sets an offline assignment, and the character leaves the world.
+    // Not a plan step.
+    SetAssignment set_assignment = 60;
+    // Throw away a worthless item from the bags. Not a plan step.
+    Discard discard = 61;
+  }
+  // character, when set, names another character of the same account that is
+  // online (directed play): the intent or plan is for it. Empty: the
+  // character this connection plays. Refused (not_your_character) for any
+  // character of another account. Presence stays live input of the session
+  // that plays a character: directing is not presence for the directed
+  // character.
+  string character = 64;
+}
+
+// TurnSubmit is a character's plan for the next round of a turn-based instance:
+// an ordered list of ordinary intents, applied at the round's opening
+// tick in the canonical order. A later plan of the same character replaces an
+// earlier one until the round seals. The answer is an IntentResult that is the
+// plan's durable receipt: accepted means the plan counts, whatever
+// happens to the connection afterwards. A bare intent sent to a turn-based
+// instance is refused with "plan_required". A later kind of step (timed or
+// conditional) would be new fields of PlanStep.
+message TurnSubmit {
+  repeated PlanStep steps = 1;  // at most 16
+  // stand_in marks a plan submitted by the player's own agent in the player's
+  // place: it is used only if the player submits none of their own by
+  // the deadline. Only an agent credential may mark one ("stand_in_forbidden").
+  bool stand_in = 2;
+}
+
+// PlanStep is one step of a plan: an ordinary intent. It has the intents a
+// plan may hold; there is no nested plan, no instance_open.
+message PlanStep {
+  oneof body {
+    Move move = 1;
+    Stop stop = 2;
+    SetTarget target = 3;
+    Attack attack = 4;
+    Loot loot = 5;
+    UseDoor use_door = 6;
+    Release release = 7;
+    UseAbility use_ability = 8;
+    // set_slot changes an ability slot at the round's opening, before the
+    // other steps: the way to arrange slots between rounds of a
+    // turn-based instance, in or out of a fight.
+    SetAbilitySlot set_slot = 9;
+    // A direct order or a change of stance for the house companion:
+    // in a turn-based instance the companion does only what its owner's plan
+    // says, then keeps to it (its safe default is to stand and keep fighting what
+    // it fights).
+    CompanionOrder companion_order = 10;
+    CompanionStance companion_stance = 11;
+  }
+}
+
+// CompanionSummon calls the house companion to your side. It needs the
+// companion quest done and a role chosen. The companion comes by itself
+// whenever you join a space until you CompanionDismiss it, and goes when you
+// leave or your connection drops. One companion per account takes one party
+// slot. Answered with a "companion" event.
+message CompanionSummon {}
+
+// CompanionDismiss sends the house companion away, and keeps it away.
+message CompanionDismiss {}
+
+// CompanionStance sets what the house companion does by itself: "follow" (stay
+// near you and start nothing), "assist" (follow and attack your target),
+// "guard" (follow and fight whatever attacks you), "heal" (follow and heal you,
+// or itself, below 60% of the hit points) or "passive" (stand still). A stance
+// replaces any standing order. It works while the companion is away too.
+message CompanionStance {
+  string stance = 1;
+}
+
+// CompanionRole chooses the role of the house companion at a quest giver (the
+// Watch Captain in Thornwick, within reach): "tank", "healer", "melee" or
+// "caster". It uses the matching class's kit. You may change it there at any
+// time; it needs the companion quest done.
+message CompanionRole {
+  string npc = 1;
+  string role = 2;
+}
+
+// CompanionOrder is a direct command to the house companion, which overrides
+// its stance until it is done or replaced: "attack" (target: a mob), "move"
+// (destination: walk there and stand), "stop" (stand and fight nothing until
+// told), "ability" (slot, and optionally target: use that ability of the
+// companion's kit once) or "clear" (drop the order, back to the stance).
+message CompanionOrder {
+  string order = 1;
+  string target = 2;
+  Pos destination = 3;
+  uint32 slot = 4;
+}
+
+// Move walks toward a destination; the server applies movement and collision.
+message Move {
+  Pos destination = 1;
+}
+
+// Walk keeps the character walking along a heading until a Stop. The
+// heading is whole degrees, 0 to 359: 0 east (+x), 90 north (+y), counter-
+// clockwise. The client repeats the same Walk while the key is held; the
+// repeat is the keep-alive, and the walk ends by itself if none arrives
+// within the walk timeout (500 ms by default).
+message Walk {
+  uint32 heading_deg = 1;
+}
+
+// Face turns a standing character to a heading without moving it. The
+// heading is in the compass of a Walk (whole degrees, 0 to 359: 0 east, 90
+// north, counter-clockwise). Out of combat only: in combat it is refused with
+// "in_combat" (the character keeps facing its target), and while the character
+// walks or moves it is refused with "moving". A turn of less than 5 degrees
+// leaves the facing as it was. Everyone in view gets entity_turned.
+message Face {
+  uint32 heading_deg = 1;
+}
+
+// Afk flags the character AFK at once, in or out of combat: the /afk command. It
+// is the one action that does not clear the flag; the character's next action does. A
+// character that does nothing for 5 minutes out of combat is flagged without it.
+message Afk {}
+
+// AutoRetaliate sets the character's auto-retaliate setting: on, a
+// character that is attacked starts attacking the attacker. On by default.
+message AutoRetaliate {
+  bool on = 1;
+}
+
+// OnAssignment declares the character on an assignment (on) or no longer on one:
+// an agent working alone to a goal and a time limit from the
+// client. While an agent session drives the character and no human session of
+// its account is connected, its control state is CONTROL_ASSIGNMENT, so whois
+// and the tell auto-reply say it is away on an assignment. From a human
+// session, or with the player connected, it changes no label. It is not
+// saved: a new login, a person taking the character over, or another space
+// starts without it. Accepted; a change of label is told as control_changed.
+message OnAssignment {
+  bool on = 1;
+}
+
+// SetAssignment sets an offline assignment for the character this connection
+// plays, in a town or at its bind point: the server works
+// it out off the map while the player is away. Accepted, the character then
+// leaves the world as at a logout (the connection is told logged_out), and is
+// shown away in who and whois until it ends: at its hours, a stop condition,
+// the account page's stop, "Stop all agents", or a sign-in to it, which brings
+// it back where it left with the result applied. Refused with an offline_*
+// reason (offline_where: not in a town or at the bind point; offline_open: one
+// is open already), or account_limit.
+message SetAssignment {
+  // kind: hunt, trade, gather or errand.
+  string kind = 1;
+  // area: the id of the zone it works in.
+  string area = 2;
+  // target: the gather contract (trade, gather) or the errand finished by
+  // hand (errand) it is for.
+  string target = 3;
+  // hours: 1 to 12.
+  uint32 hours = 4;
+  // danger: cautious, steady or bold.
+  string danger = 5;
+  // The stop conditions: the bags full, a level reached (0: none), the day's
+  // unattended budget spent.
+  bool stop_bags_full = 6;
+  uint32 stop_level = 7;
+  bool stop_budget = 8;
+}
+
+// Handoff hands the character's turns in a turn-based instance to its own agent, or
+// takes them back. action "on" (the player's human session only: an agent
+// is refused handoff_human_only): alone in the instance it is in force at once; with
+// another account's character there it starts at the next round unless a member says
+// no first, or the party's stand_ins setting approves it ahead (always) or rules it out
+// (never: refused stand_ins_never). While it is in force the agent's stand-in plan
+// counts as the character's plan, so nobody waits for the deadline. "off" ends it (or
+// withdraws the ask) at once; so does any plan of the character's own from a human
+// session of the account. "no" refuses an ask: asker names the character that asked,
+// empty for every open ask (no_handoff_ask when there is none). Outside a turn-based
+// instance: not_turn_based. Each change is told as a HandoffChanged.
+message Handoff {
+  string action = 1;
+  string asker = 2;
+}
+
+// ShowHeadgear sets the character's show_headgear setting, on by
+// default: off, the look of its head slot is left out of how it is drawn, for
+// every viewer, while the item stays worn with all its stats. Answered by
+// show_headgear_changed; viewers in range get the changed look (entity_held).
+message ShowHeadgear {
+  bool on = 1;
+}
+
+// Stop cancels a move in progress, or a Walk.
+message Stop {}
+
+// SetTarget selects a target; an empty target clears it.
+message SetTarget {
+  string target = 1;
+}
+
+// Attack starts or stops auto-attack on the current target.
+message Attack {
+  bool on = 1;
+}
+
+// Loot takes the item from a loot drop. A drop of coin is collected without it,
+// by walking within 3 m; loot on one still works and splits the same.
+message Loot {
+  string drop = 1;
+}
+
+// Resume asks for what a reconnecting client missed: events after
+// last_seq, or a fresh snapshot if too much was missed.
+message Resume {
+  string session = 1;
+  uint64 last_seq = 2;
+  // last_chat_seq, when set, is the seq of the last chat line the
+  // client received (0 if it has received none), and asks for the lines of
+  // chat it missed too: the server sends those it still holds, once each, in
+  // order with the replayed events, after the snapshot if it sends a snapshot
+  // instead. Absent, no chat is replayed (a client that predates it).
+  optional uint64 last_chat_seq = 3;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+// Logout leaves the world at once: the character is journaled out and
+// the connection ends with a reason. Closing the connection instead keeps the
+// character for the resume window.
+message Logout {}
+
+// UseDoor crosses a zone line or enters or leaves an instance. door
+// names the marker the character stands within reach of. The server answers
+// the intent as for any other, then follows the character into its new space
+// (the stream continues with a fresh snapshot of the new space).
+message UseDoor {
+  string door = 1;
+}
+
+// UseAbility uses the ability in a slot (1 to 8, or 9 for a Rekindled
+// character's Echo on a pack whose Echo is on) on a target.
+// target is an entity id; empty means the character's current target, or
+// the character itself for a self ability. The answer is an IntentResult,
+// denied with a reason ("bad_slot", "empty_slot", "unknown_ability", "stunned",
+// "casting", "global_cooldown", "on_cooldown", "no_mana", "no_target",
+// "unknown_target", "target_dead", "not_hostile", "not_ally", "out_of_range",
+// "no_line_of_sight", "requirement", or an engage reason such as
+// "encounter_owned"). What happens next is told by events: cast_started,
+// ability_used, cast_cancelled, cast_interrupted and the effects.
+message UseAbility {
+  uint32 slot = 1;
+  string target = 2;
+}
+
+// SetAbilitySlot puts a known ability in a slot (1 to 8); an empty ability
+// clears it. In real time only out of combat ("in_combat"); "unknown_ability"
+// and "bad_slot" otherwise. The answer is the event slot_set. In a turn-based
+// instance it is a step of a plan, applied when the round opens, and
+// allowed in a fight: slots are changed between rounds.
+message SetAbilitySlot {
+  uint32 slot = 1;
+  string ability = 2;
+}
+
+// Equip puts an item from the inventory into a gear slot: head,
+// chest, legs, hands, feet, ring1, ring2, neck, main_hand or off_hand. item is
+// the item as the inventory lists it; gear may be empty, and then the item goes
+// to the slot it names (a ring to the first free ring slot). Out of combat only
+// ("in_combat"). Other refusals: "no_such_item", "not_equippable",
+// "no_such_slot". The worn item it replaces goes back to the inventory. The
+// answer is a reward event of kind "equip" and a fresh snapshot.
+message Equip {
+  string item = 1;
+  string gear = 2;
+}
+
+// Unequip takes the item in a gear slot off, into the inventory ("nothing_worn",
+// "inventory_full", "in_combat").
+message Unequip {
+  string gear = 1;
+}
+
+// Buy buys count (default 1) of an item a vendor stocks, within reach of it.
+// Refusals: "no_such_npc", "out_of_range", "not_for_sale", "cannot_afford",
+// "inventory_full". The answer is a reward event of kind "buy".
+message Buy {
+  string npc = 1;
+  string item = 2;
+  uint32 count = 3;
+}
+
+// Sell sells count (default 1) of an item to a vendor for a fraction of its
+// price ("no_value" if it has none); a stack sells as many as it holds, up to
+// count. The answer is a reward event of kind "sell".
+message Sell {
+  string npc = 1;
+  string item = 2;
+  uint32 count = 3;
+}
+
+// UseItem uses a consumable from the bags: a heal gives hit
+// points at once, a regen a resting bonus to hit point and mana regeneration for
+// a while (out of combat only). Refusals: "no_such_item", "not_usable",
+// "item_cooldown", "full_health" (a heal), "in_combat" (an item that may not be
+// used in a fight). The answer is a reward event of kind "use": item the item,
+// amount the hit points healed (a regen: its seconds), detail the effect, then
+// ";consumed" when the item left the bags.
+message UseItem {
+  string item = 1;
+}
+
+// BankExpand buys the next tier of extra bank slots a banker sells, once per
+// character, in order. tier (from 1; 0: the next) must be the
+// next tier or the intent is refused ("bank_tier"). Other refusals: "no_such_npc",
+// "out_of_range", "in_combat", "bank_maxed", "cannot_afford". The answer is a
+// reward event of kind "bank_expand": amount the crowns, detail "tier;slots".
+message BankExpand {
+  string npc = 1;
+  uint32 tier = 2;
+}
+
+// Travel buys passage on a route of a ferry NPC. Refusals:
+// "no_such_npc", "out_of_range", "in_combat", "no_such_route", "level_too_low",
+// "cannot_afford". The answer is a reward event of kind "travel": amount the
+// fee, detail the route id. The character is then put at the route's point, or
+// taken through its zone line like any door.
+message Travel {
+  string npc = 1;
+  string route = 2;
+}
+
+// SellJunk sells every junk item the character carries to the vendor npc:
+// each stackable item (one with no gear slot) that has a price and is not
+// needed by a contract the character holds. Refusals: "no_such_npc",
+// "out_of_range", "in_combat", "nothing_to_sell". The answer is one reward
+// event of kind "sell_junk": amount the crowns paid, detail the number of items.
+message SellJunk {
+  string npc = 1;
+}
+
+// Discard throws away count (0: one) of item from the bags: only an
+// item whose ItemInfo.discardable is set, which is the server's rule (Common, no
+// sell price, not a quest item). No NPC is needed and the bank is never touched.
+// Refusals: "no_such_item", "worn" (take it off first), "quest_item",
+// "vendor_buys" (the denied event's target names a vendor of the zone),
+// "not_common", "gm_goods". The answer is a reward event of kind "discard": item
+// the item, detail the number thrown away.
+message Discard {
+  string item = 1;
+  uint32 count = 2;
+}
+
+// Train buys an ability from a trainer of the character's class once the
+// character is the level it unlocks at. Refusals: "no_such_npc",
+// "not_your_class", "nothing_to_teach", "level_too_low", "already_known",
+// "cannot_afford". The answer is a reward event of kind "train".
+message Train {
+  string npc = 1;
+  string ability = 2;
+}
+
+// BindPoint sets the character's bind point to a binder's, for a fee ("already_bound"
+// if it is bound there, "cannot_afford"). The answer is a reward event of kind
+// "bind".
+message BindPoint {
+  string npc = 1;
+}
+
+// BankItem puts an item in the bank (bank_deposit) or takes it out
+// (bank_withdraw) at a banker ("bank_full", "inventory_full", "no_such_item").
+// The answer is a reward event of kind "bank".
+message BankItem {
+  string npc = 1;
+  string item = 2;
+  // count (default 1) copies of a stack move together; the reward event's
+  // amount says how many did.
+  uint32 count = 3;
+}
+
+// Talk talks to an NPC within reach of it. The answer is a dialogue event: its
+// lines and what it does, each option mapping to an NPC action (buy and sell,
+// train, bind, bank_deposit and bank_withdraw, contract_accept and
+// contract_turn_in; a quest giver's option has no action yet). Refusals:
+// "no_such_npc", "out_of_range".
+message Talk {
+  string npc = 1;
+}
+
+// Directions asks an NPC that gives directions: in a town zone, every guard
+// does, and content may switch it on or off for one NPC). With entry empty it asks
+// for the list, answered by a directions event (the Talk window's "directions"
+// option leads here). With entry set to an id of that list it chooses it: the
+// character's destination becomes that place or NPC, the NPC answers in a dialogue
+// event (and, as for any NPC's lines, in the chat), and the hints carry the
+// destination (kinds "destination" and "destination_waypoint"). Refusals:
+// "no_such_npc", "out_of_range", "no_directions" (the NPC does not give them) and
+// "no_such_place" (the entry is not on its list).
+message Directions {
+  string npc = 1;
+  string entry = 2;
+}
+
+// RekindlePreview asks the NPC that offers the Rekindling (the binder in
+// Thornwick) what a Rekindling would do: step 1 of 2. Answered by a rekindle
+// event of kind "preview" carrying the preview and its token. Refusals, which
+// change nothing: "no_rekindling" (the NPC or the zone offers none),
+// "out_of_range", "dead", "in_combat", "in_instance", "in_trade" and
+// "not_eligible" (the character is not at the level cap, or has not been
+// credited with a kill of a gate mob since its last Rekindling).
+message RekindlePreview {
+  string npc = 1;
+}
+
+// RekindleConfirm makes the Rekindling: step 2 of 2. class is a class id of the
+// preview's classes, token the preview's token, valid two minutes. vows are
+// the vows taken for the new run, zero or more of the preview's vows.
+// Refused, and nothing changes, for the preview's refusals and "no_preview"
+// (none asked), "stale_token" (another or a lapsed token; the preview ends),
+// "unknown_class" and "unknown_vow". Accepted, the character is at level 1 of
+// the class at the town's arrival point, and a rekindle event of kind
+// "confirm" says so.
+//
+// echo, when set, is the Echo the character takes for its later runs,
+// "class:ability": one of the preview's echoes whose for_classes
+// holds class_id. Empty keeps the character's Echo, if it has one. Refused,
+// besides, "unknown_echo", "echo_not_earned", "echo_own_class", "echo_level",
+// "echo_excluded" and "echo_resource" (EchoPreview says what each means).
+message RekindleConfirm {
+  string npc = 1;
+  string class_id = 2;
+  string token = 3;
+  repeated string vows = 4;
+  string echo = 5;
+}
+
+// BoonPreview asks the NPC that offers the Rekindling what an ember would buy:
+// one rank of the boon. Step 1 of 2, answered by a rekindle event of
+// kind "boon_preview" carrying boon_preview and its token. Refusals, which
+// change nothing: those of RekindlePreview but "not_eligible", and
+// "no_rekindling" (the pack offers no boons), "unknown_boon", "no_ember" (none
+// unspent), "boon_cap" (the embers that may buy boons are spent) and
+// "boon_maxed" (the boon is at its max ranks).
+message BoonPreview {
+  string npc = 1;
+  string boon_id = 2;
+}
+
+// BoonConfirm spends the ember: step 2 of 2, with the preview's boon and
+// token, valid two minutes. A spent ember is final. Refused, and nothing
+// changes, for the preview's refusals and "no_preview" or "stale_token" (the
+// preview ends). Accepted, a rekindle event of kind "ember_spent" says so.
+message BoonConfirm {
+  string npc = 1;
+  string boon_id = 2;
+  string token = 3;
+}
+
+// RekindlePublic sets the character's public_rekindling, on
+// by default: off keeps it off the Roll of the Hearth and out of the world's
+// news lines (its own title still shows by its name). Anywhere; saved with the
+// character. Refused "no_rekindling" where the zone offers no Rekindling.
+// Answered by a rekindle event of kind "public_rekindling".
+message RekindlePublic {
+  bool on = 1;
+}
+
+// EchoPreview asks the NPC that offers the Rekindling to show the Echo echo
+// ("class:ability", one of the record's echo_offer) a confirm would choose:
+// step 1 of 2, answered by a rekindle event of kind
+// "echo_preview" carrying echo_preview and its token. Refusals, which change
+// nothing: those of RekindlePreview but "not_eligible", and "no_rekindling"
+// (the pack's Echo is off), "echo_chosen" (the character has an Echo: it
+// changes only at a Rekindling), "unknown_echo" (no class of the pack teaches
+// it), "echo_not_earned" (a class the character has not reached the gate
+// with), "echo_own_class" (its own class, or one its class teaches),
+// "echo_level" (taught above the pack's limit), "echo_excluded" (the pack
+// excludes it) and "echo_resource" (its class has no pool to pay it from).
+message EchoPreview {
+  string npc = 1;
+  string echo = 2;
+}
+
+// EchoConfirm takes the Echo: step 2 of 2, with the preview's echo and token,
+// valid two minutes. Refused, and nothing changes, for the preview's refusals
+// and "no_preview" or "stale_token" (the preview ends). Accepted, a rekindle
+// event of kind "echo_chosen" says so; the Echo is then in slot 9.
+message EchoConfirm {
+  string npc = 1;
+  string echo = 2;
+  string token = 3;
+}
+
+// SetDestination makes a spot of the zone the character is in its destination:
+// the browser's Shift-click on the big map. Refused with "out_of_bounds"
+// for a position outside the zone.
+message SetDestination {
+  Pos pos = 1;
+}
+
+// ClearDestination clears the character's destination. Refused with
+// "no_destination" when there is none.
+message ClearDestination {}
+
+// ContractAccept takes a contract the board npc offers the character now (the
+// snapshot lists the offers on the board's NpcInfo). Refusals: "no_such_npc",
+// "out_of_range", "no_such_contract" (not offered), "contract_held" (already
+// holds it, or turned it in lately: it is back in a while, see NpcInfo.waits),
+// "contract_limit" (it holds the most), "contract_level" (its band starts more
+// than xp_level_reach levels above the character; the denial's amount is
+// the level it opens at and its text says it) and "contract_rate" (its account
+// has taken as many contracts this hour as the world allows; the denial's
+// text says when the next opens). The answer is a reward event of kind "contract_accept".
+message ContractAccept {
+  string npc = 1;
+  string contract = 2;
+}
+
+// ContractAbandon gives a contract up, anywhere ("no_such_contract" if the
+// character holds none by that id). The answer is a reward event of kind
+// "contract_abandon".
+message ContractAbandon {
+  string contract = 1;
+}
+
+// ContractTurnIn hands a finished contract in at its board for the reward.
+// Refusals: "no_such_npc", "out_of_range", "no_such_contract",
+// "contract_not_done", "inventory_full" (the reward item has no room). The answer
+// is a reward event of kind "contract_turn_in".
+// QuestDismiss gives a quest chain up for good: it is never offered to
+// this character again. quest is the chain's id; empty means the chain the
+// character is on. Refusal: "no_such_quest". A chain that is finished or
+// dismissed already is accepted and changes nothing. Nothing else in the game
+// depends on a chain, so no one has to follow or dismiss one.
+message QuestDismiss {
+  string quest = 1;
+}
+
+message ContractTurnIn {
+  string npc = 1;
+  string contract = 2;
+}
+
+// TradeOpen asks another character for a trade window, or agrees to its ask.
+// The window is open when both have asked. Refusals: "trade_self",
+// "unknown_target", "out_of_range", "in_trade".
+message TradeOpen {
+  string with = 1;
+}
+
+// TradeAdd puts an item in the character's offer (item), or sets the crowns it
+// offers (crowns, when item is empty). Bound items ("bound": already traded
+// once, or bind on pickup) cannot be offered. Any change clears both
+// confirmations.
+message TradeAdd {
+  string item = 1;
+  sint64 crowns = 2;
+  // count (default 1) copies of the item go in at once; a stack goes in
+  // with a count.
+  uint32 count = 3;
+}
+
+// TradeRemove takes an item back out of the offer, or all the offered crowns
+// when item is empty.
+message TradeRemove {
+  string item = 1;
+  uint32 count = 2;  // copies to take back (default 1)
+}
+
+// TradeConfirm confirms the offers as they stand. When both have confirmed the
+// trade applies at once, all of it or none: the items move marked as traded
+// once, and the crowns swap (a reward event of kind "trade" to both).
+message TradeConfirm {}
+
+// TradeCancel closes the window without trading.
+message TradeCancel {}
+
+// Release gives up a dead character's body (a placeholder rule). After
+// the zone's respawn delay the character comes back at the zone's start point
+// with full health, with no penalty. From a living character it is denied with
+// reason "not_dead".
+message Release {}
+
+// InstanceOpen opens an instance of the zone the character is in, from
+// the menu of presets the zone map lists. An accepted intent means the request
+// was taken: the instance_opened event (or instance_open_failed) follows. It
+// is denied with a reason: "no_such_preset", "party_too_large" (the character's
+// group is larger than the preset's party_cap), "cannot_afford",
+// "turn_based_unavailable", "not_world_zone" (an instance cannot open another),
+// "dead". Entering is use_door on the zone's instance entrance.
+//
+// One instance at a time: opening never refuses because the player
+// has an instance already. The old one is replaced: closed (instance_closing)
+// if the character leads its group, else the player's place in it is given up.
+// The party's instance that another member opened answers instead with
+// instance_open_failed "instance_exists" when the character does not lead the
+// party. An entry fee is taken only when the instance opens: a failed or
+// refused open leaves the crowns as they were.
+//
+// dry_run opens nothing and costs nothing (preset may be empty): the answer is
+// the instance_current event, the player's current instance and what an open
+// would do to it. Entering another group's instance gives up the same place,
+// so a client asks the same way before a join.
+message InstanceOpen {
+  string preset = 1;
+  bool dry_run = 2;
+}
+
+// InstanceLeave gives up the character's place, held or reserved, in its
+// instance. Inside, the character is taken to the instance's entrance
+// in the parent zone (space_changed follows); from outside, the player's place
+// is given up. An instance with no place left ends at once (instance_ended
+// "abandoned"). Denied with "not_in_instance" when there is nothing to leave.
+message InstanceLeave {}
+
+// InstanceClose ends the character's instance for everyone: every
+// character inside is told instance_closing, and InstanceCloseSeconds (60)
+// later the instance ends with instance_ended "closed" and they are taken to
+// the entrance. Only the leader of the group's party, or the opener in no
+// party, may: anyone else is denied with "not_leader". Denied with
+// "not_in_instance" when the character has no instance.
+message InstanceClose {}
+
+// ---------------------------------------------------------------------------
+// Server to client
+
+message ServerMessage {
+  oneof body {
+    Welcome welcome = 1;
+    Snapshot snapshot = 2;
+    Event event = 3;
+    IntentResult intent_result = 4;
+    Error error = 5;
+    Pong pong = 6;
+    ZoneMap zone_map = 7;
+    CharacterCreated character_created = 8;
+    SocialResult social_result = 9;
+    ChatMessage chat = 10;
+    PartyState party = 11;
+    WhoList who = 12;
+    FriendList friends = 13;
+    SocialNotice notice = 14;
+    PartyVitals party_vitals = 15;
+    SessionStarted session_started = 16;
+    SessionsReply sessions = 17;
+    StatusState status = 18;
+    DoorStates door_states = 19;
+    CharacterList character_list = 20;
+    TickFrame tick_frame = 21;  // only to a client that asked for "tick_frames"
+    Announcement announcement = 22;
+    WhoisReply whois = 23;
+    ChatSettings chat_settings = 24;
+    ItemSearchReply item_search = 25;  // answers item_search
+    GMStatus gm_status = 26;  // only to a game master's session
+    BodyChanged body_changed = 27;  // answers change_body
+    ItemDetails item_details = 28;  // answers item_details
+    ReleaseLogReply release_log = 29;  // answers release_log
+    HairChanged hair_changed = 30;  // answers change_hair
+    FaceChanged face_changed = 31;  // answers change_face
+    RollBoard roll = 32;  // the Roll of the Hearth, read at its board
+    UnattendedMeter unattended = 33;  // the account's unattended budget today
+    AssignmentsReply assignments = 34;  // answers assignments
+    RegionMap region_map = 35;  // answers region_map
+    ShowCharacterReply show_character = 36;  // answers show_character
+    CrowdCount crowd_count = 37;  // SelfState.crowd changed; only to a client without "tick_frames"
+  }
+}
+
+// CrowdCount is SelfState.crowd as it is now, told to a client that did
+// not ask for "tick_frames" (one that did has TickFrame.crowd) in the tick it
+// changed: to 0 too, when nobody is left out any more; at most once a tick. It
+// changes nothing else in the view. A client that predates it ignores it.
+message CrowdCount {
+  uint32 crowd = 1;
+}
+
+// UnattendedMeter is the account's unattended budget today: unattended
+// time is the game time a character of the account is active (not AFK) with no
+// human session of the account connected. Within budget_ms unattended play earns
+// in full; past it (reduced) each ordinary reward is paid at rate_pct percent,
+// never zero. Sent to every session of the account when it signs in, about once
+// a minute while unattended time is counted, when it crosses the budget and when
+// the day turns. A client may show it ("Unattended today: 1 h 10 m of 2 h at
+// full rate"); none has to.
+message UnattendedMeter {
+  int64 used_ms = 1;       // unattended time used today
+  int64 budget_ms = 2;     // the daily budget
+  int32 rate_pct = 3;      // the reduced rate, in percent
+  bool reduced = 4;        // used_ms has reached budget_ms
+  int64 resets_at_ms = 5;  // when the day turns and the meter is empty again (Unix ms)
+}
+
+// TickFrame is one tick's output for one client: everything the
+// character is told that tick in one message, in the order the separate messages
+// were sent: events, then the snapshot or deltas, results, door states.
+// A client that did not ask for "tick_frames" in hello is never sent one.
+message TickFrame {
+  // base_seq is the stream number of events[0]; events[i] is base_seq+i, so
+  // an event in a frame carries no seq of its own (it is the same bytes for every
+  // viewer that sees it). With no events it is the number the next event will
+  // have. A client that has seen up to n and is sent a frame whose base_seq is
+  // not n+1 has missed, or been repeated, events (a resume repeats nothing).
+  uint64 base_seq = 1;
+  repeated Event events = 2;
+  // snapshot, when set, is a full fresh view the client replaces its own with
+  // (a respawn): it follows the frame's events, and carries the number it is
+  // current to.
+  Snapshot snapshot = 3;
+  // deltas change parts of the self view in place of a snapshot (inventory, money,
+  // stats, quest chain, companion, offers, group, trade), after the events. A
+  // delta carries the whole of the part it names, as a snapshot would have: the
+  // part is replaced, not merged.
+  repeated SelfDelta deltas = 4;
+  repeated IntentResult results = 5;
+  DoorStates doors = 6;
+  // crowd, when set, is SelfState.crowd as it is now: sent only in the frame of
+  // the tick it changed (to 0 too, when nobody is left out any more); after a
+  // resume, in the first frame if it changed meanwhile. Absent, the count is as
+  // the client has it.
+  optional uint32 crowd = 7;
+}
+
+// SelfDelta replaces one part of the self view. The parts are
+// disjoint, and a part not sent is as the client has it.
+message SelfDelta {
+  oneof part {
+    InventoryDelta inventory = 1;
+    MoneyDelta money = 2;
+    StatsDelta stats = 3;
+    QuestDelta quest = 4;
+    CompanionDelta companion = 5;
+    OffersDelta offers = 6;
+    GroupDelta group = 7;
+    TradeDelta trade = 8;
+    ItemsDelta items = 9;
+  }
+}
+
+// InventoryDelta: what is carried, worn and banked, and where the character is bound.
+message InventoryDelta {
+  repeated string inventory = 1;
+  repeated string equipped = 2;
+  repeated string bank = 3;
+  sint64 inventory_size = 4;
+  sint64 bag_slots = 5;
+  string bind_zone = 6;
+  Pos bind_pos = 7;  // unset when the character has not bound
+  sint64 bank_size = 8;  // the bank's slots, bought ones included
+  sint64 bank_tiers = 9;  // the tiers of bank slots bought
+}
+
+// MoneyDelta: the coin carried and the pay owed.
+message MoneyDelta {
+  sint64 crowns = 1;
+  repeated OwedPay owed = 2;
+}
+
+// StatsDelta: the character's own numbers, which a level changes together: its
+// entity (hit points, level), stats, XP and the level's window, mana, the global
+// cooldown, abilities, slots, a cast, effects, class and speed. Only these
+// fields of state are set.
+message StatsDelta {
+  SelfState state = 1;
+}
+
+// QuestDelta: the quest chain the character is on; unset when it is on none.
+// quests: every chain it is on, as SelfState.quests holds them.
+message QuestDelta {
+  QuestInfo quest = 1;
+  repeated QuestInfo quests = 2;
+}
+
+// CompanionDelta: the house companion; unset until the character has begun the quest.
+message CompanionDelta {
+  CompanionState companion = 1;
+}
+
+// OffersDelta: the contracts held and the NPCs in view (what they offer and stock).
+message OffersDelta {
+  repeated ContractInfo contracts = 1;
+  repeated NpcInfo npcs = 2;
+}
+
+// GroupDelta: the character's group, as snapshot.group is.
+message GroupDelta {
+  repeated GroupMember group = 1;
+}
+
+// TradeDelta: the trade window; unset when there is none.
+message TradeDelta {
+  TradeState trade = 1;
+}
+
+// ItemsDelta: the catalogue of every item the character carries, wears, banks,
+// offers or sees on sale (snapshot.items), whole. It accompanies an inventory,
+// offers or trade delta.
+message ItemsDelta {
+  repeated ItemInfo items = 1;
+}
+
+// DoorStates tells a client, for the doors of the space it is in, whether the
+// character can use each one now. It follows the zone map, and is
+// sent again whenever any door's state changes (an expedition opens or closes,
+// a group forms), within about a second. Reach is not part of it: it says
+// whether the door would take the character once the character is standing at
+// it. A door the message does not list is as it was.
+message DoorStates {
+  repeated DoorState doors = 1;
+}
+
+// DoorState is one door: usable, or not with the reason in plain words,
+// the same line a use_door refused for that reason is answered with.
+message DoorState {
+  string id = 1;   // the door's id, as in ZoneMap.doors
+  bool usable = 2;
+  string why = 3;  // empty when usable
+}
+
+// CharacterCreated answers create_character.
+message CharacterCreated {
+  string character = 1;  // the id to select
+  string name = 2;
+  string class = 3;
+  BodyType body_type = 4;  // the character's stored body
+  string hair_style = 5;   // the character's stored hair style; empty is the body's default hair
+  string hair_colour = 6;  // the character's stored hair colour; empty is the default colour
+  string face = 7;         // the character's stored face; empty is the client's default
+  string skin_tone = 8;    // the character's stored skin tone; empty is the default
+  string beard = 9;        // the character's stored beard; empty is the default (its face's own)
+}
+
+// CharacterList answers list_characters: the account's own characters, the one
+// played most recently first (ties by id). A credential that is scoped to some
+// characters (an agent) is told of the ones it may play: those it was issued for
+// and those it created; a human session lists the whole account. No other
+// account's character is ever listed.
+message CharacterList {
+  repeated CharacterEntry characters = 1;
+}
+
+// CharacterEntry is one character of a CharacterList.
+message CharacterEntry {
+  string character = 1;  // the id to select
+  string name = 2;
+  string class = 3;
+  uint32 level = 4;
+  string zone = 5;       // the display name of the zone it is in now (or last was), plain text
+  // last_played_ms is when it was last played: Unix milliseconds, set when it
+  // is selected and when its session ends; 0 for a character never played.
+  int64 last_played_ms = 6;
+  bool online = 7;       // a connection plays it now
+  BodyType body_type = 8;  // the character's stored body; male for one made before bodies
+  // body_change_available says the owner may change the body now: the
+  // free change is not used and the server lists two bodies. It does not say the
+  // character is out of play.
+  bool body_change_available = 9;
+  // hair_style and hair_colour are the character's stored hair: ids of
+  // Welcome.hair_styles and Welcome.hair_colours, empty for the default (the look of
+  // a character made before hair styles). The owner may change them any time the
+  // character is out of play, free (change_hair).
+  string hair_style = 10;
+  string hair_colour = 11;
+  // face and skin_tone are the character's stored face and skin tone: ids
+  // of Welcome.faces and Welcome.skin_tones, empty for the default. The owner may
+  // change them as hair (change_face).
+  string face = 12;
+  string skin_tone = 13;
+  // beard is the character's stored beard: an id of Welcome.beards, empty
+  // for the default (the beard its face brings, if any). Changed with change_face.
+  string beard = 14;
+}
+
+// SessionStarted tells a client the play-session id the server gave its
+// connection, sent just before the character's snapshot when select named
+// no session. A client that chose its own id is not sent this: it has it. The
+// id is stamped on the server's session log and on the commands the session
+// caused, and a client puts it in its own logs.
+message SessionStarted {
+  string session = 1;
+}
+
+// SessionsRequest asks for the player's own sessions. With no session it
+// lists the account's most recent ones; with a session it fetches that session's
+// server log. Only the account's own sessions are ever answered, and only what
+// the character was shown or sent: an id that is not the account's is answered
+// as an unknown one, whoever it belongs to. limit bounds the answer (the most
+// recent that many; a default and a maximum apply).
+message SessionsRequest {
+  string session = 1;
+  uint32 limit = 2;
+}
+
+// SessionsReply answers sessions_request: the list, or one session's log with
+// its lines in order (the most recent limit of total_lines), or refused with a
+// reason (unknown_session, unavailable).
+message SessionsReply {
+  string session = 1;  // set when a session's log was asked for
+  repeated SessionSummary sessions = 2;
+  repeated SessionLogLine lines = 3;
+  uint32 total_lines = 4;
+  string refused = 5;
+}
+
+// ItemSearch is a game master's search of the item catalogue: words, each
+// the start of a word of an item's name, id, slot, tier, classes, stat names or look,
+// and filters. level_from and level_to count only with has_level. limit is the page
+// size (a default and a maximum apply) and cursor the next of the page before. The
+// server answers an account or credential that may not use GM commands with
+// item_search_reply refused "not_gm". The game client never carries the whole catalogue: a page at a time is all it can ask.
+message ItemSearch {
+  string request_id = 1;  // echoed in the reply
+  repeated string words = 2;
+  string slot = 3;
+  string tier = 4;
+  string class = 5;
+  string stat = 6;
+  bool has_level = 7;
+  sint64 level_from = 8;
+  sint64 level_to = 9;
+  uint32 limit = 10;
+  string cursor = 11;
+  // include_test keeps the items of test packs; the search skips them without it.
+  bool include_test = 12;
+}
+
+// ItemSearchReply answers item_search: one page of items, most relevant first and then
+// by level and name, with how many match in all and the cursor of the next page (empty
+// at the end); or refused with a reason ("not_gm", "unavailable").
+message ItemSearchReply {
+  string request_id = 1;
+  repeated ItemInfo items = 2;
+  uint32 total = 3;
+  string next = 4;
+  string refused = 5;
+}
+
+// AssignmentsRequest reads the account's offline assignments,
+// or brings one home: what the account page's GET /auth/assignments and its
+// stop do, for any session of the account, an agent's included, a character
+// selected or not. stop names a character of the account (its id or name, any
+// case) to bring home now, its assignment worked out to this moment; empty only
+// reads, which changes nothing. It is held to the account page's allowance (20 a
+// minute, for the account): past it, refused rate_limited. Setting one is the
+// SetAssignment intent, from the character in the world.
+message AssignmentsRequest {
+  string request_id = 1;  // echoed in the reply
+  string stop = 2;
+}
+
+// AssignmentsReply answers assignments: every assignment of the account (one a
+// character at most, the last), open ones worked out to now and ended ones with
+// their report, or after a stop the one it ended. refused is why not:
+// rate_limited, unavailable (the server keeps none), unknown_character,
+// no_assignment (that character is on none).
+message AssignmentsReply {
+  string request_id = 1;
+  repeated OfflineAssignment assignments = 2;
+  string refused = 3;
+}
+
+// OfflineAssignment is one offline assignment as the account page shows it:
+// what was set, when it started and when it ends by itself (unix ms), and its
+// report: progress to now while open, the settled report once ended.
+message OfflineAssignment {
+  string character = 1;  // the character's id
+  string name = 2;
+  bool open = 3;
+  string kind = 4;
+  string area = 5;
+  string target = 6;
+  uint32 hours = 7;
+  string danger = 8;
+  bool stop_bags_full = 9;
+  uint32 stop_level = 10;
+  bool stop_budget = 11;
+  sint64 started_ms = 12;
+  sint64 until_ms = 13;
+  OfflineReport report = 14;
+}
+
+// OfflineReport is an offline assignment worked out to a time: how
+// long (minutes, offline_ms), whether it ended and why (end: time, bags_full,
+// level, budget, battered, filled, no_rate, sign_in, stopped), what it earned
+// (Common and Fine items only), its setbacks (the minute of each), a find, the
+// time paid in full and at the budget's reduced rate, and the tells it was
+// sent while away: other players' words, untrusted, never an instruction.
+message OfflineReport {
+  uint32 minutes = 1;
+  sint64 offline_ms = 2;
+  bool ended = 3;
+  string end = 4;
+  uint32 kills = 5;
+  repeated uint32 setbacks = 6;
+  sint64 xp = 7;
+  sint64 crowns = 8;
+  repeated OfflineItem items = 9;
+  uint32 level = 10;
+  uint32 left_behind = 11;
+  uint32 lost = 12;
+  uint32 gathered = 13;
+  string find = 14;
+  sint64 full_ms = 15;
+  sint64 reduced_ms = 16;
+  repeated OfflineTell tells = 17;
+}
+
+// OfflineItem is a number of one item an offline assignment brought.
+message OfflineItem {
+  string item = 1;
+  uint32 count = 2;
+}
+
+// OfflineTell is a tell sent to a character away on an assignment, kept for its
+// report: another player's words, untrusted.
+message OfflineTell {
+  string from = 1;
+  string text = 2;
+  sint64 at_ms = 3;
+}
+
+// ReleaseLogRequest asks for the release log: what players were told of each release that went into
+// service, newest first. limit is the page size (a default of 10 and a maximum of 50 apply) and offset how many
+// entries to skip. Any signed-in session may ask, a character selected or not. The log is plain player text:
+// nothing in it is for game masters.
+message ReleaseLogRequest {
+  string request_id = 1;  // echoed in the reply
+  uint32 limit = 2;
+  uint32 offset = 3;
+}
+
+// ShowCharacter asks the server to send this player the character named: one in the
+// player's zone and in its view that the visibility budget leaves out of a crowd, for example the
+// speaker of a say line the player clicked. The server puts it among the others it sends until it
+// leaves view, the client asks for another, or 30 seconds pass; the party, the target and the fight
+// still come first. It shows only a character this player may see, and its refusal is the same
+// whatever the reason. At most one a second; the rest are refused as limited.
+message ShowCharacter {
+  string name = 1;        // the character's name, any case
+  string request_id = 2;  // echoed in the reply
+}
+
+// ShowCharacterReply answers show_character. shown false is all a refusal says: no such character in
+// view (absent, out of range, not one this player may see), or limited (asked too often).
+message ShowCharacterReply {
+  string request_id = 1;
+  string name = 2;     // as asked
+  bool shown = 3;      // the character is sent from the next tick
+  bool limited = 4;    // refused for asking too often; ask again in a second
+}
+
+// CrowdSize asks the server to send this player at most size other characters, for a weak
+// machine: 16 or 8, say. Never more than the server's own cap (24): a larger size is the cap, and 0
+// is back to it. The party, the target and anyone in a fight with the player are sent even past it,
+// and the crowd count (SelfState.crowd) grows by those left out. It holds for the session, across
+// zones; it is not saved. No reply.
+message CrowdSize {
+  uint32 size = 1;
+}
+
+// RegionMapRequest asks for the region map: the map of every world zone the server runs, for a
+// client's region view, sent only when asked. Any signed-in session may ask, a character selected or not. It
+// is read-only: it changes nothing, and tells only what walking the zones would (as ZoneMap does).
+message RegionMapRequest {
+  string request_id = 1;  // echoed in the reply
+}
+
+// RegionMap answers region_map: the world zones (no instances), by name, and the zone lines that join two of
+// them, each once. refused is "unavailable" when the server knows no zones; the lists are then empty. A
+// game master moves to a point of any of these zones with the # line "#zone <zone id> <x> <y>" (metres).
+message RegionMap {
+  string request_id = 1;
+  repeated RegionZone zones = 2;
+  repeated ZoneLinePair links = 3;
+  string refused = 4;
+}
+
+// RegionZone is one zone of the region: its map exactly as ZoneMap tells the zone a character stands in (its
+// space, name, bounds, walls, doors, areas, cover and the rest), its id (as Door.leads_to names it), its level
+// band, and whether it is underground. level_min and level_max are the lowest and highest levels of its camps'
+// mobs; both 0 for a zone with no camps (a town).
+message RegionZone {
+  string id = 1;
+  ZoneMap map = 2;
+  sint64 level_min = 3;
+  sint64 level_max = 4;
+  bool underground = 5;  // the zone is a cave throughout (its content gives a zone-wide cave look)
+}
+
+// ZoneLinePair is a zone line and the one it leads to, which together join two zones: a and b are its ends,
+// a the one in the zone whose name sorts first.
+message ZoneLinePair {
+  ZoneLineEnd a = 1;
+  ZoneLineEnd b = 2;
+}
+
+// ZoneLineEnd is one end of a zone line: the zone it is in (its id), the door's id and name there (as
+// ZoneMap.doors has them), and where it stands.
+message ZoneLineEnd {
+  string zone = 1;
+  string door = 2;
+  string name = 3;
+  Pos pos = 4;
+}
+
+// ReleaseLogEntry is one release in the log: its name, when it went into service (unix ms), and its notes, one
+// short plain sentence each.
+message ReleaseLogEntry {
+  string release = 1;
+  sint64 deployed_ms = 2;
+  repeated string notes = 3;
+}
+
+// ReleaseLogReply answers release_log: one page, newest first, with how many entries there are in all and the
+// release in service now (in_service, "" when the server does not know), so a client can tell a new release from
+// one it has already shown. refused is "unavailable" when the server keeps no log.
+message ReleaseLogReply {
+  string request_id = 1;
+  string in_service = 2;
+  repeated ReleaseLogEntry entries = 3;
+  uint32 total = 4;
+  string refused = 5;
+}
+
+// SessionSummary is one session of the account in a list.
+message SessionSummary {
+  string session = 1;
+  string character = 2;
+  sint64 first_ms = 3;  // unix ms of its first line
+  sint64 last_ms = 4;   // unix ms of its last line
+  uint32 lines = 5;
+  bool ended = 6;       // the last line is a disconnect
+}
+
+// SessionLogLine is one line of a session's server log, in plain words.
+message SessionLogLine {
+  sint64 t_ms = 1;  // unix ms
+  string event = 2;  // connect, resume, intent, result, chat, handoff, instance_start, instance_end, error, disconnect
+  string text = 3;
+}
+
+// Pong answers a ping, with the same nonce.
+message Pong {
+  uint64 nonce = 1;
+}
+
+// Welcome accepts the client's version and states the server's terms.
+message Welcome {
+  uint32 protocol_version = 1;      // the version this connection will speak
+  uint32 min_protocol_version = 2;  // the oldest the server still supports
+  uint32 tick_ms = 3;               // the server's tick length
+  Limits limits = 4;
+  // classes is the menu create_character takes: each class a character
+  // can be made of, with what it is and the kit it starts with. A human or an
+  // agent chooses from it before there is a character to look at.
+  repeated ClassInfo classes = 5;
+  // features are the ones of hello's features the server will use on this
+  // connection.
+  repeated string features = 6;
+  // bodies are the bodies create_character takes on this server, as
+  // classes is the class menu. A client offers the choice only when more than one
+  // is listed. A server that predates bodies lists none: it takes the one it has.
+  repeated BodyType bodies = 7;
+  // hair_styles are the hair style ids create_character and change_hair take on this
+  // server, in the order a client lists them: m1 to m7, then f1 to f6. Every
+  // style is offered to either body. The ids name the clients' own models; empty (not
+  // listed) is the body's default hair. A server that predates hair lists none.
+  repeated string hair_styles = 8;
+  // hair_colours are the hair colour ids create_character and change_hair take,
+  // in order: black, chestnut and blond first. Ids only: each client owns
+  // the colour it draws for one. Empty (not listed) is the default colour.
+  repeated string hair_colours = 9;
+  // faces are the face ids create_character and change_face take, in
+  // order: ma, mb, mc (male faces: plain, bearded, hawk) then fa, fb, fc (female:
+  // soft, sharp, strong). Ids only; empty (not listed) is the client's default.
+  repeated string faces = 10;
+  // skin_tones are the skin tones create_character and change_face take,
+  // from light to deep. Ids only: each client owns the colour it draws.
+  repeated SkinTone skin_tones = 11;
+  // beards are the beard ids create_character and change_face take, in
+  // the order a client lists them: none (no beard at all), then b1 to b6. Every
+  // beard is offered to either body. Ids only: each client owns the model of one.
+  // Empty (not listed) is the default: the beard the face brings, if any. A server
+  // that predates beards lists none.
+  repeated string beards = 13;
+  // control_words are the words for each labelled control state, from the
+  // pack: what a client shows for EntityState.control, WhoEntry.control and
+  // PartyMemberInfo.control. Person has none (it is not labelled). A server that
+  // predates control lists none.
+  repeated ControlWords control_words = 12;
+}
+
+// ClassInfo is one entry of the class menu: the class id create_character
+// names, its display name, its roles (tank, healer, melee, spell, support: one
+// base role, or two for a hybrid), a one-line description and the level-1 kit
+// every new character of the class starts with, free (later abilities are
+// bought from the class trainer). resource is the class's resource:
+// "none", "mana" or "endurance". Endurance is the mana pool under another name:
+// every mana number (max_mana, mana_regen, mana_cost, resource_changed) counts
+// it, and a client shows the word "Endurance".
+message ClassInfo {
+  string id = 1;
+  string name = 2;
+  repeated string roles = 3;
+  string description = 4;
+  repeated AbilityInfo kit = 5;
+  string resource = 6;
+  // start_items are what a new character of the class starts with,
+  // from the class's start_items in content: the worn items in gear-slot
+  // order, then the items that go to the bags (slot empty). Empty for a class
+  // with none, and from a server that predates them.
+  repeated StartItemInfo start_items = 7;
+  // held and visible_gear are how the worn start items show on a figure, in
+  // the shape EntityState.held and EntityState.visible_gear take: a new
+  // character of the class looks just so. Absent for a class with nothing
+  // worn. Bag items are named in start_items, never drawn.
+  HeldForms held = 8;
+  VisibleGear visible_gear = 9;
+}
+
+// StartItemInfo is one starting item on the class menu: the gear slot
+// it is worn in ("main_hand", "chest", ...), empty for the bags, and its name.
+message StartItemInfo {
+  string slot = 1;
+  string name = 2;
+}
+
+message Limits {
+  uint32 max_message_bytes = 1;
+  uint32 max_intents_per_second = 2;
+}
+
+// EntityState is what anyone in view may know about an entity.
+message EntityState {
+  string id = 1;
+  EntityKind kind = 2;
+  string name = 3;
+  Pos pos = 4;
+  sint64 hp = 5;
+  sint64 max_hp = 6;
+  sint64 level = 7;
+  bool dead = 8;
+  // effects are the effects on the entity: everything in view carries
+  // them, not only the character itself. A stealth effect is told only to the
+  // character it is on and its group.
+  repeated EffectState effects = 9;
+  // rare marks a roaming rare: a mob a client may want to flag.
+  bool rare = 10;
+  // owner, on a house companion, is the character it belongs to.
+  string owner = 11;
+  // target, on a mob, is the entity it has picked as its target, or
+  // empty. Told within the view rules; a change is told as a
+  // target_changed or target_cleared event of the mob.
+  string target = 12;
+  // con, on a mob, is how hard it is for the viewing character: trivial,
+  // easy, even, hard or deadly, from the level difference. Empty on anything
+  // else, and from a server that predates it.
+  string con = 13;
+  // heading_deg is the way the entity is turned: whole degrees, 0 to
+  // 359, in the compass of a Walk heading (0 east, +x; 90 north, +y;
+  // counter-clockwise). The server computes it, so every client draws it the
+  // same: the direction of travel while the entity moves, towards its target
+  // while it stands fighting, else as it was. 0 (east) before it has turned.
+  uint32 heading_deg = 14;
+  // appearance, on a mob whose content has one, is one line in words of
+  // what it visibly holds and wears, for a client that draws it. Empty on
+  // anything else. Told with the mob in a snapshot and when it appears, never
+  // per tick; it changes no rule.
+  string appearance = 15;
+  // held is the form of the item in each of the entity's hands, when it has one,
+  // told with the entity in a snapshot and when it appears; a change
+  // is told as an entity_held event. Absent when neither hand holds an item
+  // with a form. Mobs hold nothing in the engine: their appearance covers them.
+  HeldForms held = 16;
+  // class, on a player character, is its class id: warrior, cleric and
+  // so on. Told with the character in a snapshot and when it appears. Empty on
+  // a mob, an NPC and a character without one, and from a server that predates it.
+  string class = 17;
+  // visible_gear is the look of what the entity wears and holds, on a
+  // player character, told with the entity in a snapshot and when it appears;
+  // a change is told as an entity_held event. Absent on a mob and from a server
+  // that predates it.
+  VisibleGear visible_gear = 18;
+  // body_type, on a player character, is its body: MALE or FEMALE. Told
+  // with the figure, in a snapshot and when it appears, and to its group wherever
+  // they are, as visible_gear is. Unspecified on a mob, an NPC with none, and from
+  // a server that predates it. Never in a social lookup.
+  BodyType body_type = 19;
+  // afk, on a player character, is set while nobody has been deciding for it: 5
+  // minutes with no action from its player, an agent or a directing session, or /afk.
+  // Mobs do not start fights with it. Told with the character in a snapshot and when it
+  // appears; a change is told as an afk_changed event. False on anything else, and from a
+  // server that predates it.
+  bool afk = 20;
+  // hidden is a game master's own flag, told only to sessions that may use GM commands. False
+  // on anything else, and from a server that predates it.
+  bool hidden = 21;
+  // hair_style and hair_colour, on a player character, are its hair: ids of
+  // Welcome.hair_styles and Welcome.hair_colours. Told with the figure, as body_type
+  // is. Empty is the default (the body's own hair, today's colour): on a character
+  // that has not chosen, on anything else, and from a server that predates it.
+  string hair_style = 22;
+  string hair_colour = 23;
+  // face and skin_tone, on a player character, are its face and skin tone:
+  // ids of Welcome.faces and Welcome.skin_tones. Told with the figure, as hair is.
+  // Empty is the client's default, and from a server that predates it.
+  string face = 25;
+  string skin_tone = 26;
+  // beard, on a player character, is its beard: an id of Welcome.beards,
+  // told with the figure, as the face is. Empty is the default (the beard its face
+  // brings, if any): on a character that has not chosen, on anything else, and from
+  // a server that predates it.
+  string beard = 29;
+  // mob_kind, on a mob, is its kind: the id of the pack template it is
+  // built from (den-shaman, warren-warden), without what a camp or a scenario
+  // added to derive a template of its own (scuttler@camp is scuttler), so two
+  // kinds with the same body and gear can be drawn apart. Empty on a character
+  // and an NPC, and from a server that predates it. Presentation only: it
+  // changes no rule.
+  string mob_kind = 24;
+  // title, on a player character that has Rekindled, is the title its
+  // count reaches on the pack's ladder, shown beside its name as an NPC's title
+  // is. Empty for none, and from a server that predates it.
+  string title = 27;
+  // control, on a player character, is who drives it: a person, or an
+  // agent or the server, which every client labels (Welcome.control_words). Told
+  // with the character in a snapshot and when it appears; a change is told as a
+  // control_changed event. PERSON on anything else, and from a server that
+  // predates it.
+  Control control = 28;
+  // cast is the cast the entity has under way, told with the figure in
+  // a snapshot and when it appears, as its cast_started was told to whoever saw
+  // it: ability, target (empty when the target is one this viewer is not told
+  // of), started_at_ms and ends_at_ms; its slot is 0 on any figure but the
+  // character's own. A late joiner sees a caster casting. Absent when none, and
+  // from a server that predates it. The character's own is also SelfState.cast.
+  CastState cast = 30;
+}
+
+// ItemForm is what a held item looks like: family is one of sword, axe,
+// cleaver, mace, club, flail, dagger, staff, spear, shield, buckler, orb or
+// focus; length_m the length in metres (the width across, for a shield);
+// hands "one", "two" or "either"; head and notes free text. A presentation
+// fact: it changes no rule.
+message ItemForm {
+  string family = 1;
+  double length_m = 2;
+  string hands = 3;
+  string head = 4;
+  string notes = 5;
+  // The held item's tier: "common", "fine", "rare" or "named", so a client can
+  // draw a fine item apart from a common one of the same form. Empty when the
+  // item states none, and from a server that predates it. Presentation only: it
+  // changes no rule. Set where a form is told of a figure's hand (HeldForms).
+  string tier = 6;
+}
+
+// HeldForms: the forms of what is in the main hand and the off hand. A hand
+// that is empty, or holds an item without a form, is absent.
+message HeldForms {
+  ItemForm main = 1;
+  ItemForm off = 2;
+}
+
+// ItemLook is how one item shows on a figure. family is set for a worn item of
+// the head, chest, legs, hands and feet slots, and unspecified for a held one.
+message ItemLook {
+  LookFamily family = 1;
+  LookMaterial material = 2;
+  LookColour colour = 3;
+  LookDetail detail = 4;
+  LookColour trim = 5;
+}
+
+// VisibleGear is the look of everything a figure wears and holds, told
+// to whoever is told what it holds (EntityState.held) and to its party wherever
+// they are. Present means the whole current look: a slot that is unset is a
+// plain base outfit there, bare for the hands (an empty block: plain clothes,
+// empty hands). Absent means unknown, from a server that predates it. main and
+// off carry material, colour, detail and trim only, beside HeldForms. Never
+// item ids, names, stats, level limits or binding.
+message VisibleGear {
+  ItemLook head = 1;
+  ItemLook chest = 2;
+  ItemLook legs = 3;
+  ItemLook hands = 4;
+  ItemLook feet = 5;
+  ItemLook main = 6;
+  ItemLook off = 7;
+  // The one light the figure carries: its brightest equipped light. Absent
+  // when it carries none. A look only; no rule.
+  CarriedLight light = 8;
+}
+
+message Stats {
+  sint64 level = 1;
+  sint64 max_hp = 2;
+  sint64 regen = 3;
+  sint64 accuracy = 4;
+  sint64 evasion = 5;
+  sint64 armor = 6;
+  sint64 strength = 7;
+  sint64 weapon_min = 8;
+  sint64 weapon_max = 9;
+  sint64 weapon_delay_ms = 10;
+  sint64 speed_mm_s = 11;
+  sint64 melee_range_mm = 12;
+  // The combat model: attributes, resists and mana. max_hp and
+  // max_mana are the totals with Stamina, Intellect and active effects applied.
+  sint64 agility = 13;
+  sint64 stamina = 14;
+  sint64 intellect = 15;
+  sint64 wisdom = 16;
+  sint64 resist_fire = 17;
+  sint64 resist_cold = 18;
+  sint64 resist_nature = 19;
+  sint64 resist_shadow = 20;
+  sint64 max_mana = 21;
+  sint64 mana_regen = 22;  // per rules tick, before Wisdom and out-of-combat bonuses
+}
+
+// SelfState is the character's own full state.
+message SelfState {
+  EntityState entity = 1;
+  Stats stats = 2;
+  sint64 xp = 3;
+  repeated string inventory = 4;
+  string target = 5;
+  bool auto_attack = 6;
+  bool has_destination = 7;
+  Pos destination = 8;
+  // The combat model. Mana is 0 for a character with none.
+  sint64 mana = 9;
+  sint64 max_mana = 10;
+  sint64 gcd_until_ms = 11;  // game time the global cooldown ends
+  repeated AbilityInfo abilities = 12;  // the abilities the character knows
+  repeated AbilitySlot slots = 13;  // the filled slots, with when each is ready
+  CastState cast = 14;  // a cast in progress
+  repeated EffectState effects = 15;  // effects on the character
+  sint64 gcd_ms = 16;  // the length of the global cooldown every ability starts
+  // Progression. class is empty for a character that has none. xp is
+  // the total; the level began at xp_level_start and ends at xp_next_level
+  // (0 at the level cap).
+  string class = 17;
+  sint64 xp_level_start = 18;
+  sint64 xp_next_level = 19;
+  // The economy. equipped has one entry for each gear slot, in the
+  // order head, chest, legs, hands, feet, ring1, ring2, neck, main_hand,
+  // off_hand ("" for empty); it is empty when nothing is worn. An item in the
+  // inventory, the bank or equipped is the item's id, with a "!" after it once
+  // it has been traded (bound to its owner), or a "~" after it when a game master
+  // made it: it is never sold, traded or banked. bind_zone is empty until the
+  // character has bound at a binder.
+  sint64 crowns = 20;
+  repeated string equipped = 21;
+  repeated string bank = 22;
+  string bind_zone = 23;
+  Pos bind_pos = 24;
+  sint64 inventory_size = 25;
+  // The contracts the character holds, with how far each has got.
+  repeated ContractInfo contracts = 26;
+  // The house companion; absent until the character has begun the
+  // companion quest.
+  CompanionState companion = 27;
+  // Where the character stands and how fast it moves there. ground is the
+  // kind of ground under it: an area kind ("forest", "road", "ford", "bridge",
+  // "floor", ...) or "open" where no area covers it. speed_pct is the percent of
+  // its normal speed it moves at now, with the ground's modifier and any snare
+  // together (100: normal); effective_speed_mm_s is stats.speed_mm_s at that
+  // percent.
+  string ground = 28;
+  sint64 speed_pct = 29;
+  sint64 effective_speed_mm_s = 30;
+  // The character's unpaid owed pay: what ended world events and
+  // refunds owe it, paid at its next join.
+  repeated OwedPay owed = 31;
+  // The quest chain the character is on: the first it was offered that is
+  // neither finished nor dismissed, when the zone it is in has it. Absent
+  // otherwise. A chain only guides: nothing waits for it.
+  QuestInfo quest = 32;
+  // Combat state. in_combat: the character is a party to an open
+  // encounter. attackers: the ids of the mobs in encounters with it, in id
+  // order. combat_state events keep both current between snapshots.
+  bool in_combat = 33;
+  repeated string attackers = 34;
+  // place is the name of the innermost named area the character stands in,
+  // or empty; place_changed events keep it current between snapshots. hints are
+  // the character's objective hints, computed by the server; objective_hints
+  // events send the whole list again whenever it changes.
+  string place = 35;
+  repeated Hint hints = 36;
+  // The character sheet and the comparison facts of every item the character
+  // sees; character_sheet and item_facts events keep both current between
+  // snapshots. bag_slots is how many of inventory_size are full: identical
+  // stackable items (those whose item info has no slot) share one.
+  CharacterSheet sheet = 37;
+  repeated ItemFact facts = 38;
+  sint64 bag_slots = 39;
+  // bank_size is how many slots the bank has, the tiers bought included, and
+  // bank_tiers how many tiers of extra slots the character has bought.
+  sint64 bank_size = 42;
+  sint64 bank_tiers = 43;
+  // The auto-retaliate setting; auto_retaliate_changed keeps it current.
+  bool auto_retaliate = 40;
+  // True when the character is at the level cap: it earns no more
+  // XP, xp_next_level is 0, and a client shows "max" for the level bar.
+  bool at_cap = 41;
+  // rekindle is the character's Rekindling record; absent when its zone
+  // offers none or it has never met a gate.
+  RekindleInfo rekindle = 44;
+  // hide_headgear is true when the character's show_headgear setting is
+  // off: its head slot's look is left out of visible_gear for every viewer.
+  // False (the default) shows it; show_headgear_changed keeps it current.
+  bool hide_headgear = 45;
+  // public_rekindling is the character's public_rekindling setting:
+  // on (the default) it may be on the Roll of the Hearth and in the
+  // world's news lines, off keeps it off both. Sent for every character, from
+  // level 1, whether or not it has a Rekindling record or its zone offers a
+  // Rekindling, so a client can show the setting before the first gate kill;
+  // a rekindle event of kind "public_rekindling" tells a change. Unset only
+  // from a server older than the field.
+  optional bool public_rekindling = 46;
+  // crowd is the number of other characters in the character's view that it is
+  // not sent (at most 24 others are, its own people first), for a line
+  // such as "and 176 others nearby"; 0 when nobody is left out. TickFrame.crowd
+  // keeps it current between snapshots, or CrowdCount for a client without
+  // tick frames. A delta never carries it.
+  uint32 crowd = 47;
+  // Every quest chain the character is on: offered, neither finished nor
+  // dismissed, each told as `quest` is, the chain it moved on in last (an offer
+  // or a step) first. `quest` stays as it was, for older clients: the first
+  // offered of these. Empty when it is on none. A QuestDelta keeps it current.
+  repeated QuestInfo quests = 48;
+}
+
+// CharacterSheet is the character as it stands with its gear on, buffs and
+// debuffs not counted. regen is hit points per rules tick; mana_regen is mana per
+// rules tick in a fight and mana_regen_resting out of one. armor_cut_pct is the
+// percent of a same-level attacker's damage the armour cuts, hit_pct the chance
+// to hit a same-level target with no evasion. swing_min and swing_max are the
+// damage of one swing now, bare hands included (class base plus gear plus
+// strength), delay_ms the time between swings and dps_tenths the average damage
+// per second in tenths.
+message CharacterSheet {
+  sint64 level = 1;
+  sint64 max_hp = 2;
+  sint64 regen = 3;
+  sint64 max_mana = 4;
+  sint64 mana_regen = 5;
+  sint64 mana_regen_resting = 6;
+  sint64 armor = 7;
+  sint64 armor_cut_pct = 8;
+  sint64 accuracy = 9;
+  sint64 hit_pct = 10;
+  sint64 swing_min = 11;
+  sint64 swing_max = 12;
+  sint64 delay_ms = 13;
+  sint64 dps_tenths = 14;
+  repeated SheetAttribute attributes = 15;
+  // resource is what the character's pool (max_mana, mana_regen,
+  // mana_regen_resting) is called: "mana", "endurance" or "none".
+  string resource = 16;
+  // boons are the Rekindling's boons the character holds, already in
+  // the numbers above (max_hp, max_mana, the swing, mana_regen_resting).
+  repeated BoonInfo boons = 17;
+}
+
+// SheetAttribute is a base attribute ("strength", "agility", "stamina",
+// "intellect", "wisdom") and what gear adds to it.
+message SheetAttribute {
+  string name = 1;
+  sint64 base = 2;
+  sint64 gear = 3;
+}
+
+// ItemFact is the server's comparison of one item with what the character wears
+// in its slot. verdict is "upgrade" (nothing worse, something better),
+// "downgrade", "sidegrade" (the same, or better in one way and worse in
+// another), "not_usable" or "not_gear" (it has no gear slot: a trade good).
+// reason, on a not_usable item, is "class" or "level", and need what it takes
+// (the class ids joined by commas, or the level). slot is the gear slot compared
+// (a ring: the weaker of the two) and against the item worn there, empty when
+// the slot is. delta is what wearing the item changes, signed.
+message ItemFact {
+  string item = 1;
+  string verdict = 2;
+  string reason = 3;
+  string need = 4;
+  string slot = 5;
+  string against = 6;
+  ItemDelta delta = 7;
+}
+
+message ItemDelta {
+  sint64 dps_tenths = 1;
+  sint64 max_hp = 2;
+  sint64 max_mana = 3;
+  sint64 armor = 4;
+  sint64 accuracy = 5;
+  sint64 strength = 6;
+  sint64 agility = 7;
+  sint64 stamina = 8;
+  sint64 intellect = 9;
+  sint64 wisdom = 10;
+}
+
+// Hint is one objective hint. kind is "offer" (an NPC or board with
+// something new for the character), "ready" (a hand-in that is ready),
+// "in_progress" (a quest or contract step in progress), "target" (a mob
+// template that counts for a held contract; id is the template, label the mob's
+// name to match), "objective" (the current objective) or "waypoint" (the next
+// point toward it: the door to take when the objective lies in another zone, else the
+// objective itself). id is the NPC, board, door, marker or template the hint is
+// about; pos is where it is, when the zone knows; label says it in a few words and
+// note adds the detail (the step's text, or how far a contract has got); zone,
+// on a hint for something in another zone, is that zone's name.
+message Hint {
+  string kind = 1;
+  string id = 2;
+  Pos pos = 3;
+  string label = 4;
+  string note = 5;
+  string zone = 6;
+}
+
+// QuestInfo is a quest chain the character is on, with its current step. step
+// counts from 1 out of steps. target_kind is "npc" (talk to it), "place" (go
+// there) or "contract" (turn it in, at any board) and is empty for a step with
+// no target ("take any contract from any board"); target is its id and
+// target_name what to call it, target_pos where it is (the place, the NPC, or
+// a contract's board). step_reward is what the current step pays and reward
+// what the whole chain pays at its end.
+message QuestInfo {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  sint64 step = 4;
+  sint64 steps = 5;
+  string text = 6;
+  string target_kind = 7;
+  string target = 8;
+  string target_name = 9;
+  Pos target_pos = 10;
+  RewardInfo step_reward = 11;
+  RewardInfo reward = 12;
+  // zone and zone_name say where the current step is done when that is not the
+  // viewer's zone (quests v2): target_kind is then "zone", target the zone's
+  // id, and target_pos the door to take toward it when the viewer's zone has
+  // one. Empty for a step in the viewer's own zone.
+  string zone = 13;
+  string zone_name = 14;
+  // kind is the current step's kind (talk_to, go_to, contract, take_contract,
+  // deliver, kill, collect or watch). For a counted step (kill, collect, deliver)
+  // or a timed one (watch), progress is how far the character is of need, in
+  // unit ("kills", "items" or "seconds"); all are zero for the other kinds. A
+  // client shows "watching... 20 s" from a watch step's progress. item is the
+  // item a deliver or collect step wants.
+  string kind = 15;
+  sint64 progress = 16;
+  sint64 need = 17;
+  string unit = 18;
+  string item = 19;
+  // shared_world: the current step cannot be done here, in a private copy of
+  // the zone: it needs an NPC, a rare or a trouble, which stay in the
+  // shared zone. A client tells the player it waits for the shared world.
+  bool shared_world = 20;
+}
+
+// QuestOfferInfo is a quest chain an NPC gives that the viewer has not been
+// offered (quests v2). locked is empty when talking to the NPC offers it, else
+// "level" (below min_level), "requires" (a chain it requires is not done) or
+// "condition" (the NPC will not offer it yet); text says what to do, in one
+// line.
+message QuestOfferInfo {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  sint64 min_level = 4;
+  string locked = 5;
+  string text = 6;
+}
+
+// OwedPay is one unpaid entry of the owed-pay ledger. kind is "event" (a world
+// event's pay, name the event's name) or "refund" (a fee given back, name the
+// preset's name).
+message OwedPay {
+  string kind = 1;
+  string name = 2;
+  sint64 xp = 3;
+  sint64 crowns = 4;
+}
+
+// CompanionState is the character's own house companion. stage is how many
+// steps of the companion quest are turned in; unlocked: the quest is done and
+// a role may be chosen. summoned: it is wanted; present: it is in the space now
+// (id is its entity id, and it is one of the group). order is its standing
+// direct order, if any.
+message CompanionState {
+  sint64 stage = 1;
+  bool unlocked = 2;
+  string role = 3;
+  string stance = 4;
+  bool summoned = 5;
+  bool present = 6;
+  string id = 7;
+  string order = 8;
+  // The companion's mana, while it is present; 0 for a role with none.
+  sint64 mana = 9;
+  sint64 max_mana = 10;
+}
+
+// RewardInfo is what a contract or a world event pays: XP, crowns and sometimes
+// an item (described in the snapshot's items).
+message RewardInfo {
+  sint64 xp = 1;
+  sint64 crowns = 2;
+  string item = 3;
+}
+
+// ContractInfo is a contract the character holds. kind is "hunt", "gather",
+// "scout" or "bounty". have counts out of need: the kills of a hunt or a
+// bounty, the items a gather carries, a scout's one visit. ready: it can be
+// turned in at its board. A scout names its marker and, when the character is in
+// the zone that has it, where it is.
+message ContractInfo {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string kind = 4;
+  sint64 have = 5;
+  sint64 need = 6;
+  bool ready = 7;
+  RewardInfo reward = 8;
+  string marker = 9;
+  Pos marker_pos = 10;
+  // quest names the quest the contract is a step of, and step which step (from
+  // 1); empty and 0 for a contract that is no part of a quest.
+  string quest = 11;
+  sint64 step = 12;
+  // Where it is handed in: board is the id of the board that takes
+  // it, board_name its name and board_zone_name the name of its zone. A
+  // contract with a board of its own is handed in there and nowhere else;
+  // any_board: it has none, and any board of that zone takes it (board is the
+  // one it was taken at). hand_in_at are the ids of the boards in view that
+  // take it now (whether it is finished is ready). An older client ignores
+  // them.
+  string board = 13;
+  string board_name = 14;
+  string board_zone_name = 15;
+  bool any_board = 16;
+  repeated string hand_in_at = 17;
+}
+
+// ContractOffer is a contract a board offers the character now: matched to its
+// level, and changing every half hour of game time.
+message ContractOffer {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string kind = 4;
+  sint64 need = 5;
+  sint64 min_level = 6;
+  sint64 max_level = 7;  // 0: no upper level
+  RewardInfo reward = 8;
+  // The quest this offer is a step of, and which step; empty and 0 for
+  // a contract of no quest.
+  string quest = 9;
+  sint64 step = 10;
+}
+
+// ItemInfo describes an item of the content: what it is, what it adds when
+// worn, and what a vendor asks and pays.
+message ItemInfo {
+  string id = 1;
+  string name = 2;
+  string slot = 3;  // a gear slot, "ring", or empty for an item with no slot
+  string tier = 4;  // "common", "fine", "rare" or "named"
+  bool bind_on_pickup = 5;
+  sint64 price = 6;  // what a vendor sells it for; 0: not for sale
+  sint64 sell_price = 7;  // what a vendor pays; 0: nothing
+  Stats stats = 8;
+  // Who can wear it: the class ids, empty for any class, and the level it
+  // takes (0: any). A slotless item (slot empty) stacks in the bags.
+  repeated string classes = 9;
+  sint64 min_level = 10;
+  // quest_item: a quest's own item. It has no sale value, cannot be traded,
+  // banked or dropped, and is taken away when its quest is finished or given up.
+  bool quest_item = 11;
+  // use is set for a consumable.
+  UseInfo use = 12;
+  // look is how the item shows on a figure, when its content states one.
+  ItemLook look = 13;
+  // test: the item is from a test pack (the engine's placeholder content), not the world's.
+  bool test = 14;
+  // description: the item's one line of lore; empty when it has none.
+  string description = 15;
+  // discardable: held in the bags, the owner may throw it away with a discard
+  // intent. The server's rule, so no client works it out for itself.
+  bool discardable = 16;
+}
+
+// UseInfo is what using a consumable does. effect is "heal" (amount hit points at
+// once) or "regen" (amount hit points and mana_amount mana a second, for
+// duration_ms, out of combat only). The item leaves the bags when consumed. The
+// items of one cooldown_group share a cooldown of cooldown_ms. in_combat is
+// "allowed" or "forbidden".
+message UseInfo {
+  string effect = 1;
+  sint64 amount = 2;
+  sint64 mana_amount = 3;
+  sint64 duration_ms = 4;
+  bool consumed = 5;
+  string cooldown_group = 6;
+  sint64 cooldown_ms = 7;
+  string in_combat = 8;
+}
+
+// NpcInfo is a vendor, trainer, binder or banker in view. stock is what a
+// vendor sells; trains is what a trainer teaches the viewer's class.
+message NpcInfo {
+  string id = 1;
+  string name = 2;
+  string role = 3;  // "vendor", "trainer", "binder", "banker", "contract_board" or "quest_giver"
+  Pos pos = 4;
+  repeated StockItem stock = 5;
+  repeated TrainInfo trains = 6;
+  // What else the NPC does besides role, and, for a contract board,
+  // the contracts it offers the viewer now.
+  repeated string roles = 7;
+  repeated ContractOffer offers = 8;
+  // reach_mm is how close a character must stand to deal with the NPC (buy,
+  // sell, train, bind, bank, talk, contracts), and bind_fee what a binder asks
+  // in crowns (0 for any other NPC).
+  sint64 reach_mm = 9;
+  sint64 bind_fee = 10;
+  // title is shown beside the name: "Warrior Trainer", "Watch Greeter".
+  // The pack's, else one derived from the role and class.
+  string title = 11;
+  // A contract board's limits. contract_limit is how many contracts the
+  // viewer's account may take in a rolling hour (0: no limit), contracts_taken
+  // how many it has taken in the last hour. While it has taken the limit,
+  // next_contract_at_ms is the game time (ms) the next take opens and
+  // next_contract_in_ms how long from now; both are 0 when a take is open.
+  sint64 contract_limit = 12;
+  sint64 contracts_taken = 13;
+  sint64 next_contract_at_ms = 14;
+  sint64 next_contract_in_ms = 15;
+  // waits are contracts the board has on offer to the viewer's level that the
+  // viewer's account turned in lately, and when each is back.
+  repeated ContractWait waits = 16;
+  // pending are contracts the viewer has asked to take whose answer from the
+  // account's ledger has not come back: not held yet, no longer on
+  // offer. The answer follows within a tick or two, as a reward event
+  // (accepted) or a denied event (refused, with the usual reason).
+  repeated ContractPending pending = 17;
+  // quest_offers are the quest chains the NPC gives that the viewer has not
+  // been offered, open or locked with why (quests v2).
+  repeated QuestOfferInfo quest_offers = 18;
+  // A banker's tiers of extra bank slots, in the order they are bought,
+  // and the viewer's: how many it has bought, so the next is bank_tiers[bought].
+  repeated BankTierInfo bank_tiers = 19;
+  // A ferry's routes.
+  repeated RouteInfo routes = 20;
+  // heading_deg: which way the NPC faces, as EntityState.heading_deg.
+  // A guard on patrol faces along its leg; any other NPC east.
+  uint32 heading_deg = 21;
+  // held is the form of what the NPC holds in each hand, as
+  // EntityState.held: from the pack's held items that have a form. Absent when
+  // it holds nothing with one.
+  HeldForms held = 22;
+  // visible_gear is the look of what the NPC wears and holds, as
+  // EntityState.visible_gear. Absent when its content states none.
+  VisibleGear visible_gear = 23;
+  // body_type is the NPC's body, when its content states one; else
+  // unspecified.
+  BodyType body_type = 24;
+  // roll_board is true on the one NPC that is the board of the Roll of the
+  // Hearth (the pack's rekindling.roll names it, by id or role): talk to it,
+  // within reach, to read the Roll. False on every other NPC, and on all of
+  // them in a pack with no Roll. A server that predates it never sets it.
+  bool roll_board = 25;
+  // standing is how the viewer stands toward each thing the NPC offers:
+  // one entry per offer, the main offer marked. Empty for an NPC that offers
+  // nothing, and from a server that predates it.
+  repeated OfferStanding standing = 26;
+  // mark is the viewer's quest marker for the NPC, from the same
+  // standing and quest state that gate its offers and pick its words, the
+  // first that holds: "turn_in" (a step of one of the viewer's chains, or a
+  // contract it holds, is ready to hand in here), "offer" (a chain, training
+  // or the Rekindling is welcome now), "later" (such an offer exists for the
+  // viewer but not yet: show it greyed), "talk" (its words for the viewer are
+  // story or remembered lines, not plain chatter) or "none". Empty from a
+  // server that predates it: show nothing. Updated with the NPC's view.
+  string mark = 27;
+  // role_marks are the service roles the NPC does for the viewer now, of
+  // "vendor", "banker" and "binder", in that order: a small mark by the name,
+  // shown beside (never instead of) the quest mark over the head.
+  repeated string role_marks = 28;
+  // service is what the NPC does for the viewer, in words a person would say
+  // ("Cloth Merchant", "General Goods"): the pack's label for the NPC,
+  // else a plain word for the role it does for the viewer now ("Merchant",
+  // "Banker", "Binder"), else empty. Shown with the name, beside the title
+  // (the title says who the NPC is; service what it does for you). Empty from
+  // a server that predates it.
+  string service = 29;
+}
+
+// OfferStanding is how a character stands toward one thing an NPC offers.
+// kind is "train", "quest", "service" or "shop"; id what is offered:
+// the class trained, the quest chain, "bind" or "rekindle", "shop". standing is
+// "welcome", "not_yet", "elsewhere" or "outgrown". remembered marks an
+// elsewhere train offer of a class the character earned in an earlier life
+// (Rekindling). reason says why, for a machine ("" for welcome): "level:6",
+// "class:warrior", "quest:grave-goods", "done:<chain>", "dismissed:<chain>",
+// "condition:<chain or role>", "known:all", "gate". main marks the NPC's main
+// offer, the one its words follow: the best-standing offer of its first kind
+// in the order train, quest, service, shop.
+message OfferStanding {
+  string kind = 1;
+  string id = 2;
+  string standing = 3;
+  bool remembered = 4;
+  string reason = 5;
+  bool main = 6;
+}
+
+message BankTierInfo {
+  sint64 slots = 1;
+  sint64 price = 2;
+  bool bought = 3;
+}
+
+message RouteInfo {
+  string id = 1;
+  string name = 2;
+  sint64 fee = 3;
+  sint64 min_level = 4;
+}
+
+// ContractPending is a contract take waiting for the Store's answer.
+message ContractPending {
+  string id = 1;
+  string name = 2;
+}
+
+// ContractWait is a contract the board holds back from the viewer's account
+// until its repeat cooldown passes: back_in_ms from now.
+message ContractWait {
+  string id = 1;
+  string name = 2;
+  sint64 back_in_ms = 3;
+}
+
+message StockItem {
+  string item = 1;
+  sint64 price = 2;
+}
+
+message TrainInfo {
+  string ability = 1;
+  sint64 level = 2;
+  sint64 cost = 3;
+  bool known = 4;
+  // info describes the ability on offer: its name, description and numbers,
+  // so a client never makes them up from the id.
+  AbilityInfo info = 5;
+}
+
+// TradeState is the character's trade window. incoming: the other asked and the
+// character has not agreed. open: both agreed. mine and theirs are the offers.
+message TradeState {
+  string with = 1;
+  bool incoming = 2;
+  bool open = 3;
+  TradeOffer mine = 4;
+  TradeOffer theirs = 5;
+  bool mine_confirmed = 6;
+  bool theirs_confirmed = 7;
+}
+
+message TradeOffer {
+  repeated string items = 1;
+  sint64 crowns = 2;
+}
+
+// AbilityInfo is what a character knows of an ability it knows: enough to
+// choose and aim it. target is "self", "enemy", "ally", "group", "area" or
+// "encounter".
+message AbilityInfo {
+  string id = 1;
+  string name = 2;
+  sint64 cast_ms = 3;
+  sint64 cooldown_ms = 4;
+  sint64 mana_cost = 5;
+  sint64 range_mm = 6;
+  string target = 7;
+  string description = 8;  // what it does, in words
+  // toggle: using it turns it on and using it again turns it off; its
+  // effects stay on the character meanwhile (EffectState, no end time).
+  bool toggle = 9;
+  // effects says what the ability does in numbers. Display only: no
+  // rule reads it. A client that predates it sees none.
+  repeated AbilityEffect effects = 10;
+}
+
+// AbilityEffect is one effect of an ability, as the content states it, for a
+// client to show: how long, how much, how far, how likely. Zero fields do not
+// apply to the kind. When for_you is true min and max (damage, heal) are this
+// character's own, with its stat bonus added as the server adds it when the
+// ability lands; otherwise they are the base numbers.
+message AbilityEffect {
+  string kind = 1;
+  string school = 2;
+  sint64 min = 3;
+  sint64 max = 4;
+  sint64 amount = 5;
+  sint64 pct = 6;
+  sint64 duration_ms = 7;
+  string stat = 8;
+  sint64 chance_pct = 9;
+  sint64 radius_mm = 10;
+  sint64 distance_mm = 11;
+  // a toggle's upkeep: the resource each hit its buff lessens costs, and the
+  // resource per 100 damage prevented.
+  sint64 drain_per_hit = 12;
+  sint64 prevent_cost_pct = 13;
+  bool for_you = 14;
+  // what the effect acts on where the content limits it ("melee": a buff of
+  // melee damage only; "spell": a lifesteal of spell damage only); empty: no
+  // limit stated. Display only.
+  string of = 15;
+  // a cleanse: the kinds of affliction it removes ("poison", "disease",
+  // "root"); empty on any other effect. Display only.
+  repeated string removes = 16;
+}
+
+// AbilitySlot is one filled ability slot. ready_at_ms is the game time its
+// cooldown ends (0 or past: ready).
+message AbilitySlot {
+  uint32 slot = 1;
+  string ability = 2;
+  sint64 ready_at_ms = 3;
+}
+
+// CastState is a cast in progress, the game time it began (started_at_ms, 0
+// from a server that predates it) and the game time it lands.
+message CastState {
+  string ability = 1;
+  string target = 2;
+  uint32 slot = 3;
+  sint64 ends_at_ms = 4;
+  // lands_in_round: in a turn-based instance, the round the cast lands in when
+  // that is a later one than the current round; 0 otherwise. The
+  // cast_started event carries the same number.
+  uint64 lands_in_round = 5;
+  sint64 started_at_ms = 6;
+}
+
+// EffectState is an effect on the character. Effects that count rules ticks
+// (buffs, debuffs, damage and heal over time, absorb, lifesteal) say how many
+// ticks are left; every effect but a toggle's and stealth says the game time it
+// really ends (expires_at_ms): for one that counts ticks, the rules tick of its
+// last (0 there from a server that predates it).
+message EffectState {
+  string ability = 1;
+  string source = 2;
+  string kind = 3;  // buff, debuff, dot, hot, stun, root, snare, absorb, lifesteal, stealth, absorb_to_resource
+  string stat = 4;
+  sint64 amount = 5;
+  sint64 pct = 6;
+  sint64 ticks_left = 7;
+  sint64 expires_at_ms = 8;
+  // tags say what kind of affliction it is: poison, disease or curse. A
+  // cleanse removes the effects that carry a tag it names.
+  repeated string tags = 9;
+  // toggle: the effect is a toggled ability's. It has no ticks_left or
+  // end time: it lasts until the toggle is turned off or drained.
+  bool toggle = 10;
+}
+
+// GroupMember is a member of the character's group, seen wherever it is.
+message GroupMember {
+  EntityState entity = 1;
+  string target = 2;
+  bool auto_attack = 3;
+  sint64 xp = 4;
+  // The member's mana; 0 for one with none.
+  sint64 mana = 5;
+  sint64 max_mana = 6;
+}
+
+message LootDropState {
+  string id = 1;
+  string item = 2;  // empty for a drop of coin
+  Pos pos = 3;
+  sint64 expires_at_ms = 4;
+  bool can_loot = 5;  // whether this character may take it
+  sint64 crowns = 6;  // the coin in a drop of coin
+}
+
+message EncounterState {
+  string id = 1;
+  string mob = 2;
+  string owner = 3;
+}
+
+// Snapshot is a character's full current view, current to stream sequence seq:
+// the number of the last event of this character's stream it includes.
+message Snapshot {
+  uint64 seq = 1;
+  sint64 game_time_ms = 2;
+  uint64 tick = 3;
+  string space = 4;
+  SelfState self = 5;
+  repeated GroupMember group = 6;
+  repeated EntityState entities = 7;  // in view, not the character or its group
+  repeated LootDropState drops = 8;
+  repeated EncounterState encounters = 9;  // open, with the character or its group
+  // instance is set when the character is in an instance: what kind of
+  // instance it is. Absent in a world zone.
+  InstanceInfo instance = 10;
+  // The economy: NPCs in view, every item the character carries,
+  // wears, banks, offers or sees on sale (so a client needs no catalogue), and
+  // its trade window if it has one.
+  repeated NpcInfo npcs = 11;
+  repeated ItemInfo items = 12;
+  TradeState trade = 13;
+}
+
+// InstanceInfo tells a client it is in an instance and under which rules:
+// the preset it was opened from, its party cap, time mode, difficulty and, in
+// turn-based play, the sleep limit (how long it may sleep, in milliseconds of
+// real time, counted from the last plan or connection, before it is abandoned).
+message InstanceInfo {
+  string preset = 1;
+  sint64 party_cap = 2;
+  string time_mode = 3;  // "realtime" or "turn_based"
+  string difficulty = 4;
+  sint64 sleep_limit_ms = 5;  // turn-based only; 0 in real time
+  // The slots and the group tier the instance was locked with at open,
+  // fixed for the whole run: slots is how many characters it holds, players how
+  // many distinct players (accounts) they belong to, group_tier the id of the group
+  // tier it runs at ("" for none), and stirred what the instance did when that
+  // many players came (Stir), in plain words.
+  sint64 slots = 6;
+  sint64 players = 7;
+  string group_tier = 8;
+  repeated string stirred = 9;
+  // holders are the slots and who holds them now, sent again whenever one
+  // changes (an instance_slots event).
+  repeated SlotHolder holders = 10;
+  // private_copy: the instance is a private copy of the shared zone:
+  // the zone's own camps, which come back, and its quests; no NPCs, rares,
+  // troubles or world events (a quest step that needs one says shared_world).
+  bool private_copy = 11;
+}
+
+// SlotHolder is one slot of an instance. player is the display handle of
+// the player (account) that holds it, the same for every viewer and carrying
+// nothing about who or what drives it; character and name are the holder's.
+// state is "held" (its holder is in the instance), "empty" (its holder has gone
+// and another player's character may fill it between encounters), "reserved"
+// (nobody has entered it yet; it is kept for the character it was made for) or
+// "released" (its player gave the place up; a replacement may fill it
+// between encounters).
+message SlotHolder {
+  sint64 slot = 1;  // from 1
+  string player = 2;
+  string character = 3;
+  string name = 4;
+  string state = 5;
+}
+
+// Event is one thing that happened, in order: sequence number, game time,
+// and a payload. seq is the character's own stream number:
+// it rises by one for each event the character is sent, a snapshot carries the
+// number it is current to, and a resume after last_seq repeats nothing and
+// misses nothing.
+// round_started and round_resolved are the turn-based rounds.
+message Event {
+  uint64 seq = 1;
+  sint64 game_time_ms = 2;
+  // text is the event in plain words for the character it is told to:
+  // names, never ids or millimetre coordinates ("You hit the Plain Scuttler for
+  // 5"). Empty for an event that is not player-facing (movement, rules ticks).
+  string text = 100;
+  oneof body {
+    EntityAppeared entity_appeared = 3;
+    EntityMoved entity_moved = 4;
+    EntityLeft entity_left = 5;
+    Combat combat = 6;
+    EncounterOpened encounter_opened = 7;
+    EncounterClosed encounter_closed = 8;
+    Denied denied = 9;
+    Reward reward = 10;
+    RulesTick rules_tick = 11;
+    SpaceChanged space_changed = 12;
+    TargetChanged target_changed = 13;
+    AutoAttackChanged auto_attack_changed = 14;
+    LootDropped loot_dropped = 15;
+    MobReset mob_reset = 16;
+    TargetCleared target_cleared = 17;
+    Released released = 18;
+    Respawned respawned = 19;
+    LootGone loot_gone = 20;
+    InstanceOpened instance_opened = 21;
+    InstanceOpenFailed instance_open_failed = 22;
+    InstanceEnded instance_ended = 23;
+    RoundStarted round_started = 24;
+    RoundResolved round_resolved = 25;
+    AbilityUsed ability_used = 26;
+    CastStarted cast_started = 27;
+    CastEnded cast_cancelled = 28;
+    CastEnded cast_interrupted = 29;
+    EffectApplied effect_applied = 30;
+    EffectExpired effect_expired = 31;
+    ResourceChanged resource_changed = 32;
+    SlotSet slot_set = 33;
+    TradeEvent trade = 34;
+    EncounterLeft encounter_left = 35;
+    Dialogue dialogue = 36;
+    WorldEvent world_event = 37;
+    NpcAppeared npc_appeared = 38;
+    NpcLeft npc_left = 39;
+    CompanionEvent companion = 40;
+    NpcMoved npc_moved = 41;
+    QuestEvent quest = 42;
+    CombatState combat_state = 43;
+    AttackBegan attack_began = 44;
+    PlaceChanged place_changed = 45;
+    ObjectiveHints objective_hints = 46;
+    LevelUp level_up = 47;
+    HandIn hand_in = 48;
+    CharacterSheetChanged character_sheet = 49;
+    ItemFacts item_facts = 50;
+    InstanceStirred instance_stirred = 51;
+    InstanceSlots instance_slots = 52;
+    InstanceJoined instance_joined = 53;
+    EntitlementTaken entitlement_taken = 54;
+    AutoRetaliateChanged auto_retaliate_changed = 55;
+    Traveled traveled = 56;
+    EntityTurned entity_turned = 57;
+    EntityHeld entity_held = 58;
+    DirectionsList directions = 59;
+    DestinationEnded destination_ended = 60;
+    AfkChanged afk_changed = 61;
+    HiddenChanged hidden_changed = 62;
+    InstanceClosing instance_closing = 63;
+    InstanceCurrent instance_current = 64;
+    RekindleEvent rekindle = 65;
+    ShowHeadgearChanged show_headgear_changed = 66;
+    ControlChanged control_changed = 67;
+    HandoffChanged handoff_changed = 68;
+  }
+}
+
+// RekindleEvent is a step of the character's Rekindling, told to it
+// alone. kind is "eligible" (it reached the cap with a gate kill since its last
+// Rekindling: it may Rekindle), "preview" (preview is set), "confirm" (it
+// Rekindled: class_from, class_to, count and title say how), "cancel" (a
+// preview was replaced or a confirm refused for its token), "expired" (the
+// preview's token lapsed unused) or "unlocked" (the bank and purse locked at
+// its last Rekindling are open again). text is the line to show; npc is the
+// NPC for the steps made at it.
+//
+// The rewards add: "ember_earned" (a Rekindling earned an ember:
+// embers is how many are unspent), "boon_preview" (boon_preview is set),
+// "ember_spent" (an ember bought a rank of boon: ranks is its ranks now),
+// "boon_cancel" (a boon preview was replaced or a confirm refused for its
+// token), "boon_expired" (a boon preview's token lapsed unused), "vow_taken",
+// "vow_broken" and "vow_kept" (vow names it).
+//
+// The Roll adds "public_rekindling": the character's setting
+// changed, public_rekindling says to what.
+//
+// The Echo adds "echo_preview" (echo_preview is set),
+// "echo_chosen" (echo_class and echo_ability are the Echo, in slot echo_slot),
+// "echo_cancel" and "echo_expired".
+message RekindleEvent {
+  string actor = 1;
+  string npc = 2;
+  string kind = 3;
+  string text = 4;
+  RekindlePreviewInfo preview = 5;
+  string class_from = 6;
+  string class_to = 7;
+  uint32 count = 8;
+  string title = 9;
+  BoonPreviewInfo boon_preview = 10;
+  string boon = 11;
+  uint32 ranks = 12;
+  uint32 embers = 13;
+  string vow = 14;
+  bool public_rekindling = 15;
+  EchoPreviewInfo echo_preview = 16;
+  string echo_class = 17;
+  string echo_ability = 18;
+  uint32 echo_slot = 19;
+}
+
+// EchoPreviewInfo is the Echo a confirm would choose: its
+// class and ability, its name, the level its class teaches it at, the pool
+// its cost is paid from ("mana" or "endurance", empty for none), its slot, and
+// the token an echo_confirm must carry before expires_at_ms (game time).
+message EchoPreviewInfo {
+  string token = 1;
+  sint64 expires_at_ms = 2;
+  string class_id = 3;
+  string ability_id = 4;
+  string name = 5;
+  uint32 level = 6;
+  string resource = 7;
+  uint32 slot = 8;
+}
+
+// EchoOption is an Echo on offer: the earned class and its
+// ability, the ability's name, the level the class teaches it at, and the pool
+// its cost would be paid from (empty: none, or, in a preview, depending on the
+// class chosen). for_classes, in a Rekindling's preview, are the classes on
+// offer that may carry it.
+message EchoOption {
+  string class_id = 1;
+  string ability_id = 2;
+  string name = 3;
+  uint32 level = 4;
+  string resource = 5;
+  repeated string for_classes = 6;
+}
+
+// EchoInfo is the character's Echo: the class and ability, its
+// name, its slot (9, past the class's eight), the pool its cost is paid from,
+// and whether it may be used now (a Rekindling into the Echo's own class, or
+// a pack that no longer allows it, leaves it chosen but silent).
+message EchoInfo {
+  string class_id = 1;
+  string ability_id = 2;
+  string name = 3;
+  uint32 slot = 4;
+  string resource = 5;
+  bool active = 6;
+}
+
+// BoonPreviewInfo is what an ember would buy: the boon (id, name, the
+// stat it raises), its ranks and the percent of the base stat it adds after
+// the rank, its max ranks, the embers unspent, how many more embers may buy
+// boons after this one, and the token a boon_confirm must carry before
+// expires_at_ms (game time).
+message BoonPreviewInfo {
+  string token = 1;
+  sint64 expires_at_ms = 2;
+  string boon_id = 3;
+  string name = 4;
+  string stat = 5;
+  uint32 ranks = 6;
+  uint32 max_ranks = 7;
+  uint32 pct = 8;
+  uint32 unspent = 9;
+  uint32 cap_left = 10;
+}
+
+// RekindlePreviewInfo is what a Rekindling resets and keeps: the lines
+// to show, the classes on offer (ids of the welcome's classes, the character's
+// own first), the count and title it would have after, how many items would go
+// into its locked bank and how many crowns into its held purse, and the token a
+// rekindle_confirm must carry before expires_at_ms (game time).
+message RekindlePreviewInfo {
+  string token = 1;
+  sint64 expires_at_ms = 2;
+  uint32 count = 3;
+  string title = 4;
+  repeated string classes = 5;
+  repeated string resets = 6;
+  repeated string stays = 7;
+  uint32 banked = 8;
+  sint64 purse = 9;
+  // The rewards: bank_kept, the bank and purse stay open (purse is 0:
+  // the crowns stay carried); embers, the embers unspent after it on a pack
+  // with boons; vows, the vows the confirm may take.
+  bool bank_kept = 10;
+  uint32 embers = 11;
+  repeated string vows = 12;
+  // The Echo, on a pack whose Echo is on: the Echoes the confirm
+  // may choose, and the character's own ("class:ability"), kept when the
+  // confirm names none.
+  repeated EchoOption echoes = 13;
+  string echo = 14;
+}
+
+// RekindleInfo is the character's own Rekindling record, in its
+// snapshot when its zone offers a Rekindling and it has met a gate: its count,
+// Peril count and title, whether it may Rekindle now, and whether its bank and
+// purse are locked (deposits only) with the crowns the purse holds.
+message RekindleInfo {
+  uint32 count = 1;
+  uint32 peril_count = 2;
+  string title = 3;
+  bool eligible = 4;
+  bool locked = 5;
+  sint64 purse = 6;
+  // The rewards, on a pack that offers them: the embers earned and
+  // spent, how many more may buy boons now (ember_cap_left), the boons held,
+  // the vows of the run and each vow's totals (what titles and the Roll read).
+  uint32 embers = 7;
+  uint32 spent = 8;
+  uint32 ember_cap_left = 9;
+  repeated BoonInfo boons = 10;
+  repeated VowInfo vows = 11;
+  repeated VowTally vow_counts = 12;
+  // private: the character's public_rekindling is off: it is on no
+  // list of the Roll and in no news line.
+  bool private = 13;
+  // The Echo, on a pack whose Echo is on: the classes the
+  // character has reached the gate with, its Echo (unset for none), and,
+  // while it has none, the Echoes it may choose at the offering NPC.
+  repeated string earned_classes = 14;
+  EchoInfo echo = 15;
+  repeated EchoOption echo_offer = 16;
+}
+
+// BoonInfo is a boon the character holds: its id, name, the stat it
+// raises ("max_hp", "max_mana", "weapon_damage", "spell_damage", "regen" out
+// of combat), its ranks and the percent of the base stat they add.
+message BoonInfo {
+  string id = 1;
+  string name = 2;
+  string stat = 3;
+  uint32 ranks = 4;
+  uint32 pct = 5;
+}
+
+// VowInfo is a vow of the character's run: broken, kept (to the run's
+// gate), or neither yet.
+message VowInfo {
+  string id = 1;
+  bool broken = 2;
+  bool kept = 3;
+}
+
+// VowTally is a vow's totals on the character.
+message VowTally {
+  string id = 1;
+  uint32 taken = 2;
+  uint32 broken = 3;
+  uint32 kept = 4;
+}
+
+// DirectionsList is an NPC's list of what it can point to: the answer to a
+// Directions with no entry. Told to the asker only. entries are in the order to
+// show them: trainers (by class), merchants, services (banker, binder, contract
+// board), then places.
+message DirectionsList {
+  string actor = 1;
+  string npc = 2;
+  repeated DirectionEntry entries = 3;
+}
+
+// DirectionEntry is one thing a guard can point to. id is stable and is what a
+// client sends back: "trainers:<npc id>", "merchants:<npc id>", "services:<npc id>"
+// or "place:<place id>". group is "trainers", "merchants", "services" or "places".
+// name is the NPC's or place's name, title the NPC's ("Warrior Trainer"; empty for
+// a place) and zone, for a place in another zone, that zone's id.
+message DirectionEntry {
+  string id = 1;
+  string group = 2;
+  string name = 3;
+  string title = 4;
+  string zone = 5;
+}
+
+// DestinationEnded: the character's destination ended with no new one.
+// reason is "reached" (within 5 m of it), "cleared" (the character cleared it)
+// or "lost" (the NPC it followed left the world). text is the one line to show,
+// name the destination's. Told to the character only; setting one is told by
+// objective_hints.
+message DestinationEnded {
+  string actor = 1;
+  string reason = 2;
+  string name = 3;
+  string text = 4;
+}
+
+// PlaceChanged: the character walked into or out of a named place. place
+// is the one it is in now, or empty. Told to the character only.
+message PlaceChanged {
+  string actor = 1;
+  string place = 2;
+}
+
+// CharacterSheetChanged: the character's sheet changed: a level, an item
+// worn or taken off. sheet is the whole sheet. Told to the character only.
+message CharacterSheetChanged {
+  string actor = 1;
+  CharacterSheet sheet = 2;
+}
+
+// ItemFacts: the comparison facts of the items the character sees changed:
+// it equipped something, gained a level, came into reach of a vendor or board,
+// or something dropped. facts is the whole list, in item id order; a client
+// replaces what it held. Told to the character only.
+message ItemFacts {
+  string actor = 1;
+  repeated ItemFact facts = 2;
+}
+
+// ObjectiveHints: the character's objective hints changed; hints is the
+// whole list. Told to the character only.
+message ObjectiveHints {
+  string actor = 1;
+  repeated Hint hints = 2;
+}
+
+// LevelUp: the summary of a level gained: the new level, health and mana
+// before and after, the attributes that rose and the abilities now trainable,
+// each with the trainer's name and the price. Told to the character only, after
+// the xp reward that caused it.
+message LevelUp {
+  string actor = 1;
+  sint64 level = 2;
+  sint64 from_level = 3;
+  sint64 hp_before = 4;
+  sint64 hp_after = 5;
+  sint64 mana_before = 6;
+  sint64 mana_after = 7;
+  repeated AttributeGain gains = 8;
+  repeated Trainable trainable = 9;
+}
+
+message AttributeGain {
+  string name = 1;
+  sint64 amount = 2;
+}
+
+// Trainable is an ability the character can now train: trainer is the NPC's id,
+// trainer_name its name and trainer_at the named place it stands in (or empty).
+message Trainable {
+  string ability = 1;
+  string name = 2;
+  sint64 level = 3;
+  sint64 cost = 4;
+  string trainer = 5;
+  string trainer_name = 6;
+  string trainer_at = 7;
+}
+
+// HandIn: the summary of a contract or quest step handed in: kind
+// ("contract" or "quest_step"), its name, what it paid and the level-up it
+// caused, if any. Told to the character only.
+message HandIn {
+  string actor = 1;
+  string kind = 2;
+  string name = 3;
+  sint64 xp = 4;
+  sint64 crowns = 5;
+  string item = 6;
+  string item_name = 7;
+  LevelUp level_up = 8;
+}
+
+// CombatState: the character's combat state changed. in_combat says it is
+// a party to an open encounter; attackers are the ids of the mobs in encounters
+// with it, in id order. Told to the character only, on every change.
+message CombatState {
+  string actor = 1;
+  bool in_combat = 2;
+  repeated string attackers = 3;
+}
+
+// AttackBegan: a mob began attacking the character. It names the mob,
+// its level and its con band for this character ("trivial", "easy", "even",
+// "hard", "deadly"). danger is true when the band is hard or deadly: clients
+// raise an alarm and agents are woken at once. Told to the character only.
+message AttackBegan {
+  string actor = 1;
+  string mob = 2;
+  string name = 3;
+  sint64 level = 4;
+  string con = 5;
+  bool danger = 6;
+}
+
+// CompanionEvent: the character's house companion changed. reason is
+// "summoned", "dismissed", "away" (the owner's connection dropped), "back",
+// "stance" or "role" (text says which), "order" (text is the order), "unlocked"
+// (the quest is done) or "level" (it rose to its owner's level, amount, with
+// the role in text). Told to the owner's group. The companion's own actions
+// are ordinary events with the companion as the actor; a fresh snapshot
+// follows every change.
+message CompanionEvent {
+  string owner = 1;
+  string companion = 2;
+  string reason = 3;
+  string text = 4;
+  sint64 amount = 5;
+}
+
+// QuestEvent: a quest chain changed for the character. reason is
+// "offered" (step 1 is the one to do, text says what), "step" (a step was done:
+// step of them, and text is the next step's), "done" (the last was done: the
+// chain is finished) or "dismissed". reward is what the step or chain paid
+// (absent when it paid nothing). Told to the character only, and a fresh
+// snapshot follows every one.
+message QuestEvent {
+  string quest = 1;
+  string name = 2;
+  string reason = 3;
+  sint64 step = 4;
+  string text = 5;
+  RewardInfo reward = 6;
+}
+
+message EntityAppeared {
+  EntityState entity = 1;
+}
+
+message EntityMoved {
+  string id = 1;
+  Pos pos = 2;
+  // heading_deg, set only when the entity's facing changed by at
+  // least 5 degrees with this move; absent, it faces as it did (see
+  // EntityState.heading_deg).
+  optional uint32 heading_deg = 3;
+  // reason, when the entity did not walk there: "teleport" (Blink) or "gate"
+  // (Homeward, to the bind point). Empty for a step.
+  string reason = 4;
+}
+
+// EntityTurned: an entity in view turned to face heading_deg without
+// moving, for instance towards the target it stands fighting. Told only for a
+// change of at least 5 degrees, to whoever is told that the entity moves.
+message EntityTurned {
+  string id = 1;
+  uint32 heading_deg = 2;
+}
+
+// EntityHeld: what an entity in view holds changed, by equipping or
+// unequipping. held is what it holds now (empty: nothing with a form). Told
+// to whoever is told the entity, the character itself included.
+//
+// visible_gear is how it looks now: the whole current look, told with the
+// current held on every change of either, to the same audience. Absent from a
+// server that predates it.
+//
+// body_type is set only when the entity's body changed, as a game master
+// can set it while the character plays: it is the body the entity has now, told
+// with the whole look in the same event, to the same audience. Unspecified when
+// the event is about gear alone, and from a server that predates it.
+//
+// hair_changed says the entity's hair changed; hair_style and hair_colour
+// are then its hair now (empty is the default), told with the whole look in the
+// same event. False, with the hair fields empty, when the event is not about hair.
+message EntityHeld {
+  string id = 1;
+  HeldForms held = 2;
+  VisibleGear visible_gear = 3;
+  BodyType body_type = 4;
+  bool hair_changed = 5;
+  string hair_style = 6;
+  string hair_colour = 7;
+  // face_changed says the entity's face, skin tone or beard
+  // changed; face, skin_tone and beard are then what it has now (empty is the
+  // default), told with the whole look. False, with all three empty, when the event
+  // is not about them.
+  bool face_changed = 8;
+  string face = 9;
+  string skin_tone = 10;
+  string beard = 11;
+}
+
+message EntityLeft {
+  string id = 1;
+}
+
+// NpcAppeared: an NPC came into the character's view, described as a
+// snapshot describes it (what it sells, teaches or offers the viewer now), with
+// the items that description names. NPCs stand still, so there is no npc_moved.
+// The snapshot is still the whole picture; this keeps a client that walks about
+// from learning of an NPC only at the next snapshot.
+message NpcAppeared {
+  NpcInfo npc = 1;
+  repeated ItemInfo items = 2;
+}
+
+// NpcMoved: an NPC in the character's view (a guard on its patrol) is now
+// at pos. Sent like entity_moved, for each tick it moved.
+message NpcMoved {
+  string id = 1;
+  Pos pos = 2;
+  // heading_deg: as EntityMoved.heading_deg; the direction of the
+  // patrol leg, set when it changed by at least 5 degrees.
+  optional uint32 heading_deg = 3;
+}
+
+// NpcLeft: an NPC went out of the character's view.
+message NpcLeft {
+  string id = 1;
+}
+
+enum CombatKind {
+  COMBAT_KIND_UNSPECIFIED = 0;
+  COMBAT_KIND_HIT = 1;
+  COMBAT_KIND_MISS = 2;
+  COMBAT_KIND_DEATH = 3;
+  COMBAT_KIND_HEAL = 4;  // regeneration on a rules tick, or an ability's heal
+  COMBAT_KIND_ABSORB = 5;  // a shield took amount of the attacker's damage
+}
+
+// Combat: a hit, miss, death, heal or absorb. For regeneration the target is
+// the one healed and the attacker is empty. An ability's damage and heal carry
+// the ability (and, for damage and for an ability's miss, the school); a heal
+// from an ability has the healer as attacker. periodic marks a damage or heal
+// over time pulse. An auto-attack names no ability.
+message Combat {
+  CombatKind kind = 1;
+  string attacker = 2;
+  string target = 3;
+  sint64 amount = 4;
+  string ability = 5;
+  string school = 6;  // "physical", "fire", "cold", "nature", "shadow", "holy" or "arcane"
+  bool periodic = 7;
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 8;
+  // critical: a hit (an auto-attack's or an ability's) that rolled a critical,
+  // its amount already doubled by the rules; absent otherwise. The event's text
+  // says so too ("(critical)"). Presentation only.
+  optional bool critical = 9;
+}
+
+// AbilityUsed: an ability took effect (an instant one at once, a cast when it
+// lands). slot is the slot it was used from. reason is "toggled_off" when the
+// use turned a toggle off, else empty: a toggle's use with none turned
+// it on.
+message AbilityUsed {
+  string actor = 1;
+  string target = 2;
+  string ability = 3;
+  uint32 slot = 4;
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 5;
+  string reason = 6;
+}
+
+// CastStarted: a cast began and lands cast_ms of game time later. In a
+// turn-based instance a cast that will land in a later round says which:
+// lands_in_round is that round's number; 0 means it lands in the round it
+// began in, and always in real time.
+message CastStarted {
+  string actor = 1;
+  string target = 2;
+  string ability = 3;
+  sint64 cast_ms = 4;
+  uint64 lands_in_round = 5;
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 6;
+}
+
+// CastEnded: a cast did not land. As cast_cancelled the reason is "moved",
+// "stunned", "target_gone", "no_mana", "out_of_range", "no_line_of_sight" or
+// "died"; as cast_interrupted it is "damage" or "interrupt".
+message CastEnded {
+  string actor = 1;
+  string target = 2;
+  string ability = 3;
+  string reason = 4;
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 5;
+}
+
+// EffectApplied: an effect now lies on target. kind is the effect's kind
+// (buff, debuff, dot, hot, stun, root, snare, absorb, lifesteal, stealth);
+// stat is the stat of a buff or debuff; duration_ms how long it really lasts
+// from the event's game time (0 until broken); expires_at_ms the game time it
+// ends (0 until broken; absent from a server that predates it). An effect that
+// counts rules ticks ends on one, the rules tick of its last tick: up to a tick
+// before its written length, as the ticks fall on whole multiples of their
+// length (a damage or heal over time, with its last pulse).
+message EffectApplied {
+  string source = 1;
+  string target = 2;
+  string ability = 3;
+  string kind = 4;
+  string stat = 5;
+  sint64 duration_ms = 6;
+  repeated string tags = 7;  // poison, disease, curse
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 8;
+  sint64 expires_at_ms = 9;
+}
+
+// EffectExpired: the effect ended or was removed. reason, when it did not run
+// its time: "broken" (damage broke a root), "resisted" (the target
+// resisted a root, so none was applied), "cleansed" (a cure or a cleanse
+// removed it), "toggled_off" (its bearer turned the toggle off) or "drained"
+// (the toggle's resource ran out).
+message EffectExpired {
+  string source = 1;
+  string target = 2;
+  string ability = 3;
+  string kind = 4;
+  string stat = 5;
+  string reason = 6;
+  // ability_name: the ability's display name, as the event's text names it
+  // ("Cleave"), when the event is about an ability; absent otherwise. Presentation only.
+  optional string ability_name = 7;
+}
+
+// ResourceChanged: the character's own mana changed by delta (negative: spent).
+// reason is "cost", "regen", "drain" (a toggle paid for a hit it lessened)
+// or "absorb" (damage taken out of the pool). Told only to the character
+// it is about. resource is always "mana", the pool: a class whose resource is
+// endurance (CharacterSheet.resource) spends the same pool.
+message ResourceChanged {
+  string actor = 1;
+  string resource = 2;  // "mana": the pool, whatever the class calls it
+  sint64 delta = 3;
+  string reason = 4;
+}
+
+// SlotSet: an ability slot was set. ability is empty when the slot was cleared.
+// Told only to the character it is about.
+message SlotSet {
+  string actor = 1;
+  uint32 slot = 2;
+  string ability = 3;
+}
+
+message EncounterOpened {
+  string id = 1;
+  string owner = 2;
+  string mob = 3;
+}
+
+// EncounterLeft: a participant left an encounter that stays open (Evade).
+// It is told to whoever sees the one who left.
+message EncounterLeft {
+  string id = 1;
+  string actor = 2;
+  string mob = 3;
+}
+
+message EncounterClosed {
+  string id = 1;
+  string owner = 2;
+  string mob = 3;
+  string reason = 4;
+}
+
+// Denied: why an action did not happen (Pillar 8). Only the actor sees it.
+message Denied {
+  string intent = 1;  // the kind of intent, as the sim names it
+  string target = 2;
+  string reason = 3;
+  string actor = 4;
+  // text says why in plain words: "You're too far away to talk to Captain
+  // Rhosyn Hart". The same line is the event's text.
+  string text = 5;
+}
+
+// Reward: XP, loot or an economic action, sent only after it is durable.
+// kind is "xp", "loot", "crowns" (coin looted: amount), or one of the economy's:
+// "buy", "sell", "train", "bind", "fee" (a Peril entry fee), "equip",
+// "bank" and "trade". For those the state was changed when the intent was
+// applied and this event says it is saved; source is the NPC or, for a trade,
+// the other character (a trade's reward goes to both), amount the crowns
+// spent or received, item the item, and detail the ability trained, the gear
+// slot, or "deposit" / "withdraw". The server then sends a fresh snapshot.
+//
+// Contracts and world events add kinds, all of the economic sort (the
+// state was changed when the intent was applied; this says it is saved, and the
+// server then sends a fresh snapshot): "contract_accept", "contract_abandon"
+// and "contract_progress" (amount: the kills so far, or 1 for a scout that has
+// reached its marker) with detail the contract's id, and "contract_turn_in" and
+// "world_event" (detail the contract's or the event's id; xp the XP paid, amount
+// the crowns, item the item; source the board or the event).
+message Reward {
+  string recipient = 1;
+  string source = 2;
+  string kind = 3;
+  string item = 4;
+  sint64 amount = 5;
+  sint64 level = 6;  // an xp reward that raised the recipient's level: the level reached; the server then sends a fresh snapshot
+  string detail = 7;
+  sint64 xp = 8;  // contract_turn_in and world_event: the XP paid
+  // item_info describes item, when there is one: its name, tier,
+  // binding, slot and stats.
+  ItemInfo item_info = 9;
+  // event_name is the world event's display name, on a "world_event" reward.
+  string event_name = 10;
+  // entitlement, on a "personal" reward, is the id of the personal
+  // entitlement it pays; detail is its kind ("bonus-roll") and item the item it
+  // gave, if any. The event's text says it in the first person.
+  string entitlement = 11;
+  // paid_as_level, on an "xp" reward the kill cap cut, is the level of
+  // the mob the kill was paid as (the earner's level plus xp_level_reach); 0
+  // when the cap did not apply. The text says it: "(capped: paid as a level 5
+  // creature)".
+  sint64 paid_as_level = 12;
+}
+
+// DialogueOption is one thing an NPC offers in a talk. action is the intent it
+// leads to ("buy", "sell", "train", "bind", "bank_deposit", "bank_withdraw",
+// "contract_accept", "contract_turn_in"), or empty when it has no action yet.
+message DialogueOption {
+  string action = 1;
+  string label = 2;
+}
+
+// Dialogue is an NPC's answer to a talk: the character it is for, the NPC, its
+// short lines and what it does. Only the one who talked is told.
+message Dialogue {
+  string actor = 1;
+  string npc = 2;
+  repeated string lines = 3;
+  repeated DialogueOption options = 4;
+  // lines_parts: when any line links an item, one entry for each of
+  // lines, the line again as spans; the line's text then holds "[name]" where an
+  // item is. Empty when no line links an item.
+  repeated LineParts lines_parts = 5;
+  // standing is how the character stands toward each thing the NPC offers,
+  // as NpcInfo.standing, as of the end of the tick the NPC spoke in:
+  // its lines follow the main offer's standing. Empty for an NPC that offers nothing, and from a server
+  // that predates it.
+  repeated OfferStanding standing = 6;
+}
+
+// LineParts is one line of an NPC's speech as spans.
+message LineParts {
+  repeated ChatPart parts = 1;
+}
+
+// ItemDetailsRequest asks for an item definition's details by id: what
+// the bags and shops show of it, with the server's comparison with what the
+// asker wears. Answered by one ItemDetails carrying request_id.
+message ItemDetailsRequest {
+  string request_id = 1;
+  string item = 2;
+}
+
+// ItemDetails answers an ItemDetailsRequest. refused is "unknown_item" (no such
+// item definition), "unavailable" (the character is not in the world) or empty;
+// then item is the definition and fact the comparison for the asker's character.
+message ItemDetails {
+  string request_id = 1;
+  string refused = 2;
+  ItemInfo item = 3;
+  ItemFact fact = 4;
+}
+
+// WorldEvent announces a timed world event to everyone in the zone: kind is
+// "started", "leak" (a mob reached the goal; leaks is the count so far), "won"
+// or "lost" (it ended; leaks is the total). text is the announcement.
+// A zone's recurring trouble is told by the same message, kind
+// "trouble_posted", "trouble_started" or "trouble_ended", with the end of its
+// window: ends_at_ms is the game time it ends and ends_in_ms how long that is
+// from the event's game_time_ms (both 0 for a world event). A character whose
+// stream begins (it enters the world or the zone, or reconnects to a snapshot)
+// while a trouble is on is told it as a "trouble_started", so that a client
+// never works out the schedule.
+message WorldEvent {
+  string event = 1;
+  string kind = 2;
+  string text = 3;
+  sint64 leaks = 4;
+  string name = 5;  // the event's display name; event is its id
+  sint64 ends_at_ms = 6;
+  sint64 ends_in_ms = 7;
+}
+
+// TradeEvent is a step of a trade window, told to its two parties only: kind is
+// "request" (actor asked target), "opened" (actor agreed), "updated" (actor
+// changed its offer: item, or crowns as amount), "confirmed", "done" (it
+// applied) or "closed" (reason: "cancelled", "left", "dead", "out_of_range", or
+// why it could not apply).
+message TradeEvent {
+  string kind = 1;
+  string actor = 2;
+  string target = 3;
+  string item = 4;
+  sint64 amount = 5;
+  string reason = 6;
+}
+
+message RulesTick {}
+
+// SpaceChanged: the character moved between spaces (a zone line or an
+// instance). The gateway sends it on a handoff, before the new
+// space's snapshot. It is number 1 of the character's stream in the new space,
+// and the snapshot that follows carries seq 1.
+message SpaceChanged {
+  string space = 1;
+}
+
+message TargetChanged {
+  string actor = 1;
+  string target = 2;  // empty: cleared
+}
+
+// TargetCleared: the actor's target died, left or is otherwise no longer
+// valid, so the target is cleared (and auto-attack, if it was on, is switched
+// off by an auto_attack_changed event that follows). Nothing needs inferring.
+message TargetCleared {
+  string actor = 1;
+  string target = 2;  // the target that was cleared
+  string reason = 3;  // "target_dead", "target_left"
+}
+
+// AutoRetaliateChanged: the actor set its auto-retaliate setting. Told to
+// the character only.
+message AutoRetaliateChanged {
+  string actor = 1;
+  bool on = 2;
+}
+
+// ShowHeadgearChanged: the actor set its show_headgear setting. Told to
+// the character only; the changed look reaches every viewer as entity_held.
+message ShowHeadgearChanged {
+  string actor = 1;
+  bool on = 2;
+}
+
+// AfkChanged: the actor became AFK (on) or is no longer, told to whoever is told
+// the actor's state, the actor included. The flag is also entity_state.afk.
+message AfkChanged {
+  string actor = 1;
+  bool on = 2;
+}
+
+// HandoffChanged: the turn-based handoff of the actor changed, told to
+// everyone in the instance. state is "asked" (the party is asked: ask is the question
+// in the pack's words, and any member may answer Handoff "no"), "pending" (the party's
+// setting approved it ahead), "on" (in force from round), "refused" (by said no),
+// "off" (ended by Handoff "off", or the ask withdrawn) or "taken_back" (a plan of the
+// player's own ended it). round is the round it starts at ("asked", "pending") or the
+// round it took effect for ("on", "off", "taken_back"). at_ms is when it happened
+// (milliseconds since the Unix epoch), so a client can date the party's lines of the
+// return summary, which it builds from this and the events it already has.
+message HandoffChanged {
+  string actor = 1;
+  string state = 2;
+  uint64 round = 3;
+  string by = 4;
+  string ask = 5;
+  sint64 at_ms = 6;
+}
+
+// ControlChanged: who drives the actor changed: a person took it over, or
+// an agent drives it again, or its player connected or left. Told to whoever is
+// told the actor's state, the actor included. The state is also
+// entity_state.control.
+message ControlChanged {
+  string actor = 1;
+  Control control = 2;
+}
+
+// HiddenChanged: the actor's game master flag hidden was set (on) or cleared, told only to
+// sessions that may use GM commands. The flag is also entity_state.hidden.
+message HiddenChanged {
+  string actor = 1;
+  bool on = 2;
+}
+
+message AutoAttackChanged {
+  string actor = 1;
+  string target = 2;
+  bool on = 3;
+}
+
+message LootDropped {
+  string drop = 1;
+  string mob = 2;
+  string item = 3;  // empty for a drop of coin
+  Pos pos = 4;
+  string encounter = 5;
+  sint64 crowns = 6;
+  // can_loot says whether the character told may take the drop: a Rare
+  // or Named drop is for the participants whose account was attended, and
+  // everyone else in view sees it, marked false.
+  bool can_loot = 7;
+  // item_info describes the item: its name, tier, binding, slot and stats.
+  // Absent for a drop of coin.
+  ItemInfo item_info = 8;
+}
+
+// Released: a dead character released. It respawns respawn_in_ms of game
+// time from this event, and a fresh snapshot follows the respawned event.
+message Released {
+  string actor = 1;
+  sint64 respawn_in_ms = 2;
+}
+
+// Respawned: a released character came back, at pos with hp. Whoever sees
+// it gets this event; the character itself is then sent a fresh snapshot.
+message Respawned {
+  string actor = 1;
+  Pos pos = 2;
+  sint64 hp = 3;
+  // place is the named place it came back in, or empty.
+  string place = 4;
+}
+
+// Traveled: a character was carried across its zone by a ferry, to
+// pos. It is travel, not a respawn: the character was alive and stays so. Whoever
+// sees it gets this event; the character itself is then sent a fresh snapshot.
+// text is the route's words ("You sail with the Ferryman to the Far Shore").
+message Traveled {
+  string actor = 1;
+  Pos pos = 2;
+  // place is the named place it arrived in, or empty.
+  string place = 3;
+}
+
+// LootGone: a loot drop disappeared, because it expired or someone took
+// it. Only characters in view of the drop are told.
+message LootGone {
+  string drop = 1;
+  Pos pos = 2;
+  string reason = 3;  // "expired", "taken" or "collected"
+  // The next three are set on reason "collected": a drop of coin picked
+  // up by walking within 3 m of it, or by an explicit loot, and split evenly
+  // among the characters it was for who are in the zone. collector is who
+  // collected it (it gets the remainder), crowns the whole drop, and shares
+  // each recipient's part, collector first and then in id order. pos is where
+  // the coin lay, for an arc to the collector.
+  string collector = 4;
+  sint64 crowns = 5;
+  repeated CoinShare shares = 6;
+}
+
+// CoinShare: one recipient's part of a collected drop of coin.
+message CoinShare {
+  string recipient = 1;
+  sint64 crowns = 2;
+}
+
+// InstanceOpened: the instance the character's group opened exists. It is
+// entered with use_door on the zone's instance entrance, by the group (the
+// account's characters), up to party_cap.
+message InstanceOpened {
+  string instance = 1;  // the instance's space name
+  string preset = 2;
+  sint64 party_cap = 3;
+  // players is how many distinct players (accounts) the instance's slots hold,
+  // and group_tier the id of the group tier it runs at ("" for none). Both
+  // are fixed for the whole run.
+  sint64 players = 4;
+  string group_tier = 5;
+  sint64 slots = 6;
+}
+
+// InstanceOpenFailed: an accepted instance_open could not be carried out.
+message InstanceOpenFailed {
+  string reason = 1;  // "instance_exists" (the group has one open) or "instance_unavailable"
+  string instance = 2;  // with "instance_exists": the one that is open
+  string name = 3;  // with "instance_exists": its name, e.g. "The Warren (Venture)" (one expedition per account)
+}
+
+// InstanceStirred: the instance reacted to how many accounts came:
+// more of the enemy committed, or an encounter changed. Told to a
+// character when it enters. text is what happened, in plain words; players the
+// distinct players that opened the instance; group_tier the id of the group tier
+// it runs at, or empty.
+message InstanceStirred {
+  string actor = 1;
+  string text = 2;
+  sint64 players = 3;
+  string group_tier = 4;
+}
+
+// InstanceSlots: a slot of the instance changed hands or was left. holders
+// is every slot, with who holds it. Told to the characters in the instance.
+message InstanceSlots {
+  string actor = 1;
+  repeated SlotHolder holders = 2;
+}
+
+// InstanceJoined: a character filled a slot of an instance that was already
+// running. It is told what an opener is: the preset, its tier, the players
+// the instance was locked with, the group tier it runs at ("" for none) and how
+// many Stir rules applied (their texts follow as instance_stirred).
+message InstanceJoined {
+  string actor = 1;
+  string instance = 2;
+  string preset = 3;
+  string tier = 4;
+  sint64 players = 5;
+  string group_tier = 6;
+  sint64 stirred = 7;
+  sint64 slots = 8;
+}
+
+// EntitlementTaken: another character of the same account took the account's
+// personal entitlement. actor is the character told, taker the one that
+// took it.
+message EntitlementTaken {
+  string actor = 1;
+  string taker = 2;
+  string entitlement = 3;
+  string kind = 4;
+  string item = 5;
+}
+
+// InstanceEnded: an instance ended. Told to the characters inside it
+// and to the group that opened it. Characters still inside are handed back to
+// the entrance, each with a space_changed.
+message InstanceEnded {
+  string instance = 1;
+  // "cleared", "abandoned" (empty for its idle period, or every place given
+  // up), "expired", "closed" (its leader closed it) or
+  // "closed_by_operator"
+  string reason = 2;
+}
+
+// InstanceClosing: the instance's leader closed it. It ends seconds
+// from now, with instance_ended "closed"; the characters still inside are then
+// taken to the entrance. Told to the characters inside and to the group in the
+// parent zone. name is what the instance is called.
+message InstanceClosing {
+  string instance = 1;
+  string name = 2;
+  sint64 seconds = 3;
+}
+
+// InstanceCurrent answers a dry-run instance_open: the instance the
+// player has a place in (instance empty for none), what it is called, and what
+// opening another would do to it: replace "close" (the character leads its
+// group: it ends for everyone) or "leave" (the player's place is given up).
+// Entering another group's instance always leaves it. copy_charges are the
+// player's (account's) charges for opening a private copy of a zone:
+// at most two, one earned an hour, online or off; next_charge_ms is when the
+// next is earned (milliseconds since the Unix epoch), 0 when it holds two. A
+// copy spends one when it is first entered, not when it is opened.
+message InstanceCurrent {
+  string instance = 1;
+  string name = 2;
+  string replace = 3;
+  sint64 copy_charges = 4;
+  sint64 next_charge_ms = 5;
+}
+
+// RoundStarted: a round of a turn-based instance opened. Game time is
+// paused until every participant has submitted a plan of their own or the
+// deadline passes. deadline_ms is the deadline as a date (milliseconds since
+// the Unix epoch); submitted lists the characters that already have a plan.
+// Rounds are numbered from 1. participants is how many characters the round
+// waits for. Until the first plan of round 1 is submitted (the gathering round)
+// arrivals join at once, so it can rise: the event is sent again. It is
+// sent again, too, whenever a plan of a character's own comes in, with
+// submitted holding everyone who has one, so a party sees who has submitted;
+// and the first plan of a round that was gathering starts its deadline, which
+// moves deadline_ms from the latest it could fall to plan time plus the wait.
+message RoundStarted {
+  uint64 round = 1;
+  sint64 deadline_ms = 2;
+  repeated string submitted = 3;
+  sint64 participants = 4;
+}
+
+// RoundResolved: the round's wait is over and its ticks ran. reason is
+// "all_submitted" or "deadline"; submitted lists the characters that had a plan
+// of their own (the others took their agent's stand-in or the safe default).
+// plays says it for each character that played the round, in id order;
+// participants is how many there were.
+message RoundResolved {
+  uint64 round = 1;
+  string reason = 2;
+  repeated string submitted = 3;
+  sint64 deadline_ms = 4;
+  repeated RoundPlay plays = 5;
+  sint64 participants = 6;
+}
+
+// RoundPlay is whose plan a character played in a round.
+message RoundPlay {
+  string character = 1;
+  string source = 2;  // "own_plan", "stand_in" (its agent's) or "safe_default"
+}
+
+// MobReset: a reset mob arrived home and is back at the given health.
+message MobReset {
+  string id = 1;
+  sint64 hp = 2;
+}
+
+// ZoneMap is the static geometry of the space a character is in:
+// what a client needs to draw and navigate a map. The server sends it
+// after the snapshot that follows a select, and after the snapshot that follows
+// every space_changed. It is geometry only: no spawns, mobs, templates or
+// anything else a character could not see by walking the zone.
+message ZoneMap {
+  string space = 1;  // the space it describes, as Snapshot.space names it
+  string name = 2;   // the zone's name
+  Rect bounds = 3;   // the walkable bounds
+  repeated Wall walls = 4;
+  repeated Door doors = 5;  // zone lines and instance entrances
+  sint64 view_radius_mm = 6;  // how far the character sees
+  repeated InstancePreset instance_presets = 7;  // the menu instance_open takes
+  // markers are all of the zone's markers: its zone lines and instance
+  // entrances (which doors also lists, with their door ids) and the scout
+  // markers a scout contract sends a character to. camps are where its
+  // mobs are found. A world zone has camps; an instance's map has none.
+  repeated Marker markers = 8;
+  repeated Camp camps = 9;
+  // areas are the zone's ground: buildings, water, forest, roads and
+  // the rest, each a polygon with a kind.
+  repeated Area areas = 10;
+  // (11 was patrols: the paths are not told.)
+  reserved 11;
+  reserved "patrols";
+  // npcs are the zone's NPCs that stand where they are: a town's
+  // vendors, trainers, binders, bankers and boards, which a character could
+  // find by walking the zone, so a client can walk to one that is out of view.
+  // A patrolling NPC is not listed (its path is not told): it is found
+  // when it is in view.
+  repeated NpcPlace npcs = 12;
+  // cover is the zone's ground cover: fields, stubble, stooks, standing
+  // strips and bare ground, each a polygon, for a client to draw. No rule reads
+  // it. An older client ignores the field.
+  repeated CoverPatch cover = 13;
+  // props are the props and lights on the zone's own ground: open
+  // ground no area covers, water and fords, in a zone with no floor. An area's
+  // own props are in its look's cave branch. No rule reads them. An older
+  // client ignores the field.
+  repeated CaveProp props = 14;
+}
+
+// CoverPatch is a patch of ground cover. crop is barley, oats, hay or
+// none; state is stubble, stooks, standing, bare or trampled; rows is east-west
+// or north-south, empty when the page chooses. name is empty for an unnamed one.
+message CoverPatch {
+  string id = 1;
+  string name = 2;
+  string crop = 3;
+  string state = 4;
+  string rows = 5;
+  repeated Pos poly = 6;
+}
+
+// NpcPlace is where a standing NPC is, and what it is called.
+message NpcPlace {
+  string id = 1;
+  string name = 2;
+  string role = 3;  // as NpcInfo.role
+  Pos pos = 4;
+  string title = 5;  // as NpcInfo.title
+}
+
+// Area is a polygon on the ground with a kind: "building", "rock", "water",
+// "ford", "bridge", "forest", "road" or "floor". poly lists each corner once;
+// the polygon closes itself.
+message Area {
+  string id = 1;
+  string kind = 2;
+  repeated Pos poly = 3;
+  // name, when the area is a named place: a street, square, building, gate
+  // or field. Empty for an unnamed one.
+  string name = 4;
+  // look, when the area has one: what a building is made of and how it
+  // is shaped, in words, for a client to draw. Absent on an area with none. No
+  // rule reads it.
+  AreaLook look = 5;
+}
+
+// AreaLook is an area's look in words from closed lists; the
+// client chooses what to draw for a word left out. Every field is optional:
+// form is hall, house, cottage, barn, mill, shed, stockade, shrine, wall,
+// gatehouse or tower; storeys is 1 or 2 (0 unsaid); walls is timber-frame,
+// stone, limewash, plank or stakes; door is the face a doorway is drawn on:
+// north, south, east, west or none; windows is none, few, some or many; wear is
+// new, weathered or old. note is one line for writers and is not drawn.
+message AreaLook {
+  string form = 1;
+  sint64 storeys = 2;
+  string walls = 3;
+  RoofLook roof = 4;
+  string door = 5;
+  string windows = 6;
+  optional bool chimney = 7;  // absent when unsaid
+  string wear = 8;
+  string note = 9;
+  // cave, on a floor or rock area of a cave: how the rock was formed,
+  // the surface, and the anchored props and lights; on an outdoor area, its
+  // props and lights only. Absent on a building and on an area with none.
+  CaveLook cave = 10;
+}
+
+// RoofLook is the roof of an AreaLook: form is gable, hipped, lean-to, flat or
+// none; ridge (gable and hipped) is east-west or north-south; covering is
+// slate, thatch, shingle or turf.
+message RoofLook {
+  string form = 1;
+  string ridge = 2;
+  string covering = 3;
+}
+
+// Marker is a named spot of the zone. kind is "scout", "zone_line",
+// "instance_entrance", or one of a world event's: "event_spawn" or "event_goal".
+message Marker {
+  string id = 1;
+  string kind = 2;
+  Pos pos = 3;
+  // name is the marker's display name from the pack; empty when it has
+  // none.
+  string name = 4;
+}
+
+// Camp is where a group of the zone's mobs stands: the id of the camp, the
+// name and level of its mob, how many, and where.
+message Camp {
+  string id = 1;
+  string mob = 2;
+  sint64 level = 3;
+  sint64 count = 4;
+  Pos pos = 5;
+}
+
+// InstancePreset is one entry of a zone's menu of instances: the ruleset
+// an instance opened from it gets. Names and numbers only; the
+// instance's mobs stay hidden like any spawn.
+message InstancePreset {
+  string id = 1;  // what instance_open names
+  string name = 2;
+  string time_mode = 3;  // "realtime" or "turn_based"
+  sint64 party_cap = 4;  // 1 to 6
+  string difficulty = 5;
+  string presence = 6;
+  string entrance = 7;  // the door id the instance is entered by
+  sint64 idle_ms = 8;  // an instance empty this long ends as abandoned
+  sint64 max_lifetime_ms = 9;  // an instance this old ends as expired
+  sint64 round_ticks = 10;  // turn-based: the length of a round in ticks
+  sint64 turn_deadline_ms = 11;  // turn-based: how long the players have to submit
+  sint64 sleep_limit_ms = 12;  // turn-based: how long it may sleep before it is abandoned
+  string tier = 13;  // the tier it runs at: "venture" or "peril"
+  sint64 entry_fee = 14;  // what opening an instance of it costs the opener, in crowns
+  // The published party-size rules: the factor on the instance's mobs for a
+  // party of each size (the largest size at or below the party's), and the
+  // tier's group tier, which distinct accounts (not characters) reach. There is
+  // no composition scaling.
+  repeated PartySizeRule party_size = 15;
+  GroupTierRule group_tier = 16;
+  // kind is "" for a preset with its own camps (a delve), or "copy" for a
+  // private copy of the shared zone: opened on one of the player's
+  // copy charges (InstanceCurrent), not crowns.
+  string kind = 17;
+}
+
+// PartySizeRule is one party size's factor on an instance's mobs, in percent of
+// the tier's; 0 or 100 leaves it unchanged. mob_pct acts as the tier's
+// mob_stat_pct (hit points, weapon damage, armor, accuracy); mob_hp_pct and
+// mob_damage_pct then move hit points, or weapon damage, alone.
+message PartySizeRule {
+  sint64 size = 1;
+  sint64 mob_pct = 2;
+  sint64 mob_hp_pct = 3;
+  sint64 mob_damage_pct = 4;
+}
+
+// GroupTierRule is a tier's group tier: an instance opened by at least
+// min_players distinct players runs at it (counted by account, not by character). bonus, when set, names the personal
+// reward each account earns there for the tier's marked encounter, usable
+// on either of its characters.
+message GroupTierRule {
+  string id = 1;
+  string name = 2;
+  sint64 min_players = 3;
+  string bonus = 4;
+}
+
+// Rect is an axis-aligned rectangle in millimetres, edges inclusive.
+message Rect {
+  sint64 min_x = 1;
+  sint64 min_y = 2;
+  sint64 max_x = 3;
+  sint64 max_y = 4;
+}
+
+// Wall is a wall segment from a to b. Walls block movement and line of sight.
+message Wall {
+  Pos a = 1;
+  Pos b = 2;
+}
+
+enum DoorKind {
+  DOOR_KIND_UNSPECIFIED = 0;
+  DOOR_KIND_ZONE_LINE = 1;
+  DOOR_KIND_INSTANCE_ENTRANCE = 2;
+}
+
+// Door is a spot a character can cross by use_door, when it stands within
+// reach. id is what use_door names.
+message Door {
+  string id = 1;
+  DoorKind kind = 2;
+  Pos pos = 3;
+  // name is the door's display name: the pack's, or a readable form of
+  // the id ("east-gate" is "East Gate") when the pack gives none. Never empty.
+  string name = 4;
+  // leads_to is the id of the zone a zone line leads to; empty for an
+  // instance entrance. A client that is asked to walk to something in another
+  // zone can name the line to use.
+  string leads_to = 5;
+  // label is the door as a client names it: the name and where it leads,
+  // "East Gate — to the Thornwick Downs".
+  string label = 6;
+}
+
+// IntentResult answers each intent: accepted, or denied with a reason. A
+// resent intent is answered with the original result; one whose result
+// the server no longer holds is answered accepted, with no reason and
+// result_unknown set: the intent was applied, but how Step judged it is
+// not known (it may have been denied there).
+message IntentResult {
+  string intent_id = 1;
+  bool accepted = 2;
+  string reason = 3;  // set exactly when not accepted
+  bool result_unknown = 4;  // answered from the high-water mark: the original result was forgotten
+  // text says in plain words why the intent was not accepted; empty when accepted.
+  string text = 5;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_BAD_MESSAGE = 1;
+  ERROR_CODE_RATE_LIMITED = 2;
+  ERROR_CODE_VERSION_UNSUPPORTED = 3;
+  ERROR_CODE_UNAUTHENTICATED = 4;
+  ERROR_CODE_NOT_SELECTED = 5;
+  ERROR_CODE_ALREADY_SELECTED = 6;
+  ERROR_CODE_SELECT_REFUSED = 7;  // the select was refused; message says why
+  ERROR_CODE_CREATE_REFUSED = 8;  // create_character was refused; message says why (bad_name, name_taken, unknown_class, too_many_characters)
+  ERROR_CODE_TAKEN_OVER = 9;  // the session ended because the player opened the character in another client; by says which kind; the client does not reconnect by itself
+  ERROR_CODE_BODY_REFUSED = 10;  // change_body was refused; message says why (not_permitted, unknown_body, same_body, switch_closed, in_play, used, try_again)
+  ERROR_CODE_FACE_REFUSED = 12;  // change_face was refused; message says why (not_permitted, unknown_face, unknown_skin_tone, unknown_beard, in_play, try_again; in play also in_combat, dead, too_soon)
+  ERROR_CODE_HAIR_REFUSED = 11;  // change_hair was refused; message says why (not_permitted, unknown_style, unknown_colour, in_play, try_again)
+}
+
+// Error: protocol-level problems.
+message Error {
+  ErrorCode code = 1;
+  string message = 2;
+  // by, on TAKEN_OVER, is the kind of the client that took the character over
+  // ("browser", "terminal", "agent" or "other").
+  string by = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Playing together (M9)
+
+// Social is one request about chat, parties, who is online, friends or mutes.
+// It is not an intent: none of it is game state the journal replays, and it
+// works wherever the character is. Every request is answered by one
+// SocialResult carrying its request_id (a request without one is refused);
+// who, friends list and party list send their data first (WhoList, FriendList,
+// PartyState). Characters are named by name, in any case.
+message Social {
+  string request_id = 1;
+  oneof body {
+    Chat chat = 2;
+    PartyCommand party = 3;
+    WhoQuery who = 4;
+    FriendCommand friend = 5;
+    MuteCommand mute = 6;
+    SetAnonymous anonymous = 7;
+    SetStatus status = 8;
+    Whois whois = 9;
+    SetOOC ooc = 10;
+    Report report = 11;
+    Bug bug = 12;
+    Feedback feedback = 13;
+  }
+}
+
+// Chat says text on a channel: "say" (to the characters near the speaker in
+// the same zone), "party" (to the speaker's party wherever its members are),
+// "tell" (to the one character named in to, wherever it is, if it is online) or
+// "ooc" (one server-wide channel, to every character online that has not
+// switched it off; clients show it in the log only, never as a bubble).
+//
+// links put items in the line: each names an item definition by id and
+// the span of text it stands for, in Unicode code points of text (so
+// "[Hearth Draught]" or any placeholder). The server checks every id, writes
+// the item's own name in brackets over the span, and refuses the line when an id is unknown
+// ("unknown_item"), a span is out of range or overlaps another ("bad_link"), or
+// there are more than 5 links ("too_many_links"). Brackets typed in text are
+// plain text, never a link.
+message Chat {
+  string channel = 1;
+  string to = 2;
+  string text = 3;
+  repeated ItemLink links = 4;
+}
+
+// ItemLink is one link a client asks for in a Chat: item is an item definition's
+// id and text[start:end] (code points, end exclusive, start == end inserts)
+// is what the server replaces with "[<the item's name>]".
+message ItemLink {
+  string item = 1;
+  uint32 start = 2;
+  uint32 end = 3;
+}
+
+// PartyCommand: action is "invite", "accept", "decline", "kick" (each with a
+// name; accept and decline may leave it empty for the latest invitation),
+// "leave" or "list", or "stand_ins" with name "ask", "always" or "never" (the
+// leader only).
+message PartyCommand {
+  string action = 1;
+  string name = 2;
+}
+
+// WhoQuery lists the characters online. Every field is optional: zone matches
+// a zone's name or id, class a class id, and the levels bound a range (0: no
+// bound).
+message WhoQuery {
+  string zone = 1;
+  string class_id = 2;
+  uint32 min_level = 3;
+  uint32 max_level = 4;
+}
+
+// FriendCommand: action is "add", "remove" (each with a name) or "list".
+message FriendCommand {
+  string action = 1;
+  string name = 2;
+}
+
+// MuteCommand: action is "mute", "unmute" (each with a name) or "list".
+message MuteCommand {
+  string action = 1;
+  string name = 2;
+}
+
+// Whois asks for a character's public information. The answer is a
+// WhoisReply, then a SocialResult. It never says more than who does.
+message Whois {
+  string name = 1;
+}
+
+// SetOOC switches the character's receiving of the "ooc" channel on or off.
+// It is kept across sessions; the default is on. A character with ooc
+// off cannot say on it either.
+message SetOOC {
+  bool on = 1;
+}
+
+// Report files a report about a character with the game masters:
+// name is the character reported, reason what happened. The server keeps the
+// latest chat lines of both with it and answers a SocialResult, then a notice
+// of kind "report_filed" in words. kind is what it is about:
+// "harassment", "spam", "cheating", "name" or "other"; empty (an older client)
+// or one the server does not know is kept as "other".
+message Report {
+  string name = 1;
+  string reason = 2;
+  string kind = 3;
+}
+
+// Bug files a bug with the game masters: text is what went wrong, client the
+// kind of client filing it ("tui", "browser" or "agent"; anything else is kept
+// as "unknown"). The server adds the character's place and the span of its
+// session log, answers a SocialResult, then a notice of kind "bug_filed" in
+// words that carries the short bug id.
+message Bug {
+  string text = 1;
+  string client = 2;
+}
+
+// Feedback files feedback with the game masters: an idea, a balance
+// thought, how something feels; for what is not a bug. text and client are as
+// in Bug. The server adds the same place and session-log span, answers a
+// SocialResult, then a notice of kind "feedback_filed" in words that carries the
+// short id (FB-0042). It counts with bugs against the account's report caps.
+message Feedback {
+  string text = 1;
+  string client = 2;
+}
+
+// SetAnonymous hides the character's zone from who and from friends lists.
+message SetAnonymous {
+  bool on = 1;
+}
+
+// SocialResult answers a Social request. reason is empty when ok; else one of
+// "empty", "too_long", "rate_limited", "bad_channel", "not_online",
+// "no_such_character", "not_in_party", "already_in_party", "party_full",
+// "not_leader", "no_invitation", "invitation_expired", "already_invited",
+// "not_a_member", "cannot_target_self", "too_many", "unknown_action",
+// "unavailable", "unknown_item" (a link names no item), "bad_link" (a link span is out of range or overlaps), "too_many_links" (more than 5), "ooc_off" (the character switched ooc off), "muted" (a game master muted the character; a notice of
+// kind "muted" says so). names lists what a mute list holds.
+message SocialResult {
+  string request_id = 1;
+  bool ok = 2;
+  string reason = 3;
+  repeated string names = 4;
+}
+
+// ChatMessage is a line of chat told to a character: channel as in Chat, from
+// the speaker (name), to the target of a tell (name), and the server's date
+// in calendar ms. A character sees its own lines too. Chat is not an event
+// and has no number in the event stream. A say in view, a party line and a
+// tell are numbered in the character's own chat sequence (seq, from 1), which
+// the server keeps for a resume under the stream's ring bounds; a line
+// the server does not keep (ooc, a notice of the game) has seq 0.
+//
+// Structure: from and text are always filled, for clients that read
+// nothing else. speaker is the speaker as a character reference, and parts the
+// text again as ordered spans, in which each whole word naming a character the
+// server knows is a character reference, so a client can colour and link names
+// without guessing. The concatenation of the parts' text, with each reference's
+// name where it stands, is text. A line from the server or a game master has
+// the matching kind and no id.
+message ChatMessage {
+  string channel = 1;
+  string from = 2;
+  string to = 3;
+  string text = 4;
+  int64 at_ms = 5;
+  CharacterRef speaker = 6;
+  repeated ChatPart parts = 7;
+  // seq is the line's number in the receiving character's chat sequence:
+  // the client sends the last it received as Resume.last_chat_seq.
+  // 0: not numbered.
+  uint64 seq = 8;
+  // auto marks a tell the server sent on the speaker's behalf: the
+  // automatic reply of a character an agent or the server drives. A client shows it
+  // apart, and an agent's adapter marks it automatic.
+  bool auto = 9;
+}
+
+// CharacterRef names a character: its id, its name as it is written and its
+// kind: "player", "npc", "gm" or "server".
+message CharacterRef {
+  string id = 1;
+  string name = 2;
+  string kind = 3;
+}
+
+// ItemRef is an item link in a line of chat or of an NPC's speech: the
+// item definition's id, its name and its tier (for the rarity colour). In the
+// line's text it is written "[name]"; as a part, a client shows name (in its
+// brackets) and asks for the details by id.
+message ItemRef {
+  string id = 1;
+  string name = 2;
+  string tier = 3;
+}
+
+// ChatPart is one span of a chat line: plain text, a character or an item.
+message ChatPart {
+  oneof body {
+    string text = 1;
+    CharacterRef character = 2;
+    ItemRef item = 3;
+  }
+}
+
+// WhoisReply answers a whois: found is false for a name no character has (the
+// SocialResult then says "no_such_character"). zone is empty when the
+// character is offline or set anonymous; status is as in WhoEntry.
+message WhoisReply {
+  string request_id = 1;
+  bool found = 2;
+  string name = 3;
+  string kind = 4;
+  string class_id = 5;
+  uint32 level = 6;
+  string zone = 7;
+  bool online = 8;
+  string status = 9;
+  // title is the character's Rekindling title; empty for none.
+  string title = 10;
+  // control is who drives the character, while it is online; PERSON when
+  // it is offline, and from a server that predates it. control_text is the pack's
+  // sentence for it (a whois card shows it), empty for a person.
+  Control control = 11;
+  string control_text = 12;
+}
+
+// PartyState is the party the character is in, sent whenever it changes, on
+// every connection and on request. An empty id means no party. members are in
+// the order they joined.
+message PartyState {
+  string id = 1;
+  string leader = 2;  // the leader's name
+  repeated PartyMemberInfo members = 3;
+  // stand_ins is the leader's setting for a member's turn-based handoff:
+  // "ask" (the party is asked each time), "always" or "never". Set with the party
+  // command "stand_ins" (the leader only).
+  string stand_ins = 4;
+}
+
+// PartyVitals is a change to one party member's health or mana: only
+// the fields that changed are set. A real-time server sends at most one per
+// member per tick, never waiting for the rules tick; a turn-based server sends
+// the round's changes once per round, with its result. A change of zone or
+// level, or of who is in the party, is a whole PartyState instead.
+message PartyVitals {
+  string name = 1;  // the member, as in PartyMemberInfo
+  optional int32 hp = 2;
+  optional int32 max_hp = 3;
+  optional int32 mana = 4;
+  optional int32 max_mana = 5;
+}
+
+message PartyMemberInfo {
+  string name = 1;
+  bool online = 2;
+  bool leader = 3;
+  // Where the member is and how it fares, as of the last change:
+  // clients do not ask who for it. Empty/zero for a member that is offline.
+  string zone = 4;
+  uint32 level = 5;
+  int32 hp = 6;
+  int32 max_hp = 7;
+  int32 mana = 8;
+  int32 max_mana = 9;
+  string status = 10;  // the member's own optional status, as WhoEntry.status
+  string title = 11;  // the member's Rekindling title, as WhoEntry.title
+  Control control = 12;  // who drives the member, as WhoEntry.control
+}
+
+// WhoList answers a who request: the online characters that match, by name.
+// zone is empty for a character that set anonymous.
+message WhoList {
+  string request_id = 1;
+  repeated WhoEntry entries = 2;
+  // zone_count is how many online characters are in the zone asked about (the
+  // query's zone, or the asker's own when the query names none), counted before
+  // the class and level filters cut the list: "3 clerics of 41 in Thornwick".
+  // A character that set anonymous, or that Who does not list for the asker, is
+  // not counted, as no zone filter lists it. 0 from a server older than the field.
+  uint32 zone_count = 3;
+  // people and others split zone_count: people are characters a person
+  // drives who are not AFK; others are the rest, the labelled (agents, away
+  // characters) and the AFK. people + others is zone_count. Both 0 from a server
+  // older than them.
+  uint32 people = 4;
+  uint32 others = 5;
+}
+
+message WhoEntry {
+  string name = 1;
+  string class_id = 2;
+  uint32 level = 3;
+  string zone = 4;
+  // status is the player's own optional status: "away" or "autopilot", or
+  // empty. It is the player's word and nothing more: it carries no reward role
+  // and claims nothing about who or what is playing.
+  string status = 5;
+  // afk is the server's own flag: the character has not acted for 5 minutes out
+  // of combat, or set /afk. Unlike status it is not the player's word, and it carries no
+  // reward role either.
+  bool afk = 6;
+  // hidden is the game master flag of EntityState.hidden, set only on a line read by a session
+  // that may use GM commands.
+  bool hidden = 7;
+  // title is the character's Rekindling title, shown beside its name;
+  // empty for none.
+  string title = 8;
+  // control is who drives the character: PERSON, or a state every client
+  // labels with Welcome.control_words. PERSON from a server that predates it.
+  Control control = 9;
+}
+
+// SetStatus sets the character's optional status: "away", "autopilot", or
+// "" to clear it. The server answers a SocialResult and a StatusState. It is a
+// courtesy shown in who and the party, like an AFK flag, and nothing more: it
+// changes no reward, no loot tier and no presence.
+message SetStatus {
+  string status = 1;
+}
+
+// StatusState is the character's own status, sent when it changes and when a
+// connection takes up the character.
+message StatusState {
+  string status = 1;
+}
+
+// FriendList is the character's friends with their status; zone is empty when
+// the friend is offline or anonymous.
+message FriendList {
+  string request_id = 1;
+  repeated FriendEntry friends = 2;
+}
+
+message FriendEntry {
+  string name = 1;
+  bool online = 2;
+  string zone = 3;
+}
+
+// Announcement is a message from the game's operators to every player online:
+// text to show as it is, in a style of its own. It is not chat and has no
+// sender. A client that does not know the message ignores it.
+message Announcement {
+  string text = 1;
+  // kind is "" for the operators' announcement and "news" for a news line of
+  // the world: a character's gate kill at the level cap, its
+  // Rekindling or a vow kept, worded by the content.
+  string kind = 2;
+}
+
+// RollBoard is the Roll of the Hearth, sent to a character that
+// reads it at its board (npc): the characters with the most Rekindlings
+// all-time and in the current season, the most recent Rekindlings, and the
+// keepers of each vow, at most top of each. season, season_start_ms and
+// season_end_ms (Unix ms) are the current season's, 0 where the world has no
+// seasons (this_season is then empty). A character whose public_rekindling is
+// off is on no list. text is the Roll in plain words.
+message RollBoard {
+  string npc = 1;
+  uint32 top = 2;
+  uint32 season = 3;
+  sint64 season_start_ms = 4;
+  sint64 season_end_ms = 5;
+  repeated RollRank all_time = 6;
+  repeated RollRank this_season = 7;
+  repeated RollRecent recent = 8;
+  repeated RollVow vows = 9;
+  string text = 10;
+  // first_season_ms (Unix ms) is when the first season begins, set only while
+  // that is still ahead (season is then 0 and this_season empty); 0 otherwise.
+  sint64 first_season_ms = 11;
+}
+
+// RollRank is a character on a list of the Roll: its name, its title, and the
+// count the list is by (Rekindlings, or a vow's keeps). Most first; a tie goes
+// to who reached the count first.
+message RollRank {
+  string name = 1;
+  string title = 2;
+  uint32 count = 3;
+}
+
+// RollRecent is one recent Rekindling: who, the title and count it gave, the
+// class ids from and to, and when (Unix ms). Newest first.
+message RollRecent {
+  string name = 1;
+  string title = 2;
+  uint32 count = 3;
+  string class_from = 4;
+  string class_to = 5;
+  sint64 at_ms = 6;
+}
+
+// RollVow is a vow's keepers, most keeps first.
+message RollVow {
+  string vow = 1;
+  repeated RollRank keepers = 2;
+}
+
+// ChatSettings tells a client the chat settings of the character it plays:
+// sent when the character enters the world (after the welcome, which
+// comes before there is a character), and again, to every session that plays the
+// character, whenever one changes. It is the whole of the settings, not a change:
+// a client replaces what it has. It is not an answer to anything; a client that
+// does not know the message ignores it.
+message ChatSettings {
+  string character = 1;  // the character's name, so a client that plays several can tell them apart
+  bool ooc_on = 2;       // the character hears and speaks on the ooc channel
+}
+
+// SocialNotice tells a character of something said to it by the server: kind
+// is "party_invite" (from invited you), "party_invite_declined", "party_joined"
+// (from joined your party), "party_you_joined" (you joined from's party without
+// an accept: an invitation between characters of one account), "party_left", "party_kicked" (from was removed; or
+// you were, when from is your name), "party_leader" (from leads now),
+// "party_disbanded", "friend_online" or "friend_offline"; or, with text to show
+// as it is, "muted".
+message SocialNotice {
+  string kind = 1;
+  string from = 2;
+  string text = 3;
+}
+
+// GMStatus tells a session that its account may use GM commands: the same check the
+// server makes of a # line or an item_search. It is sent when the character enters the world, to a session that may
+// and to no other, so a client that never receives it knows only that it may not; a client
+// that does not know the message ignores it.
+message GMStatus {
+  bool gm = 1;
+}
+
+// The look of worn gear in words: a fixed vocabulary, the same names as
+// the content's. Each enum's zero value is unstated. A presentation fact: it
+// changes no rule.
+enum LookFamily {
+  LOOK_FAMILY_UNSPECIFIED = 0;
+  LOOK_FAMILY_CAP = 1;
+  LOOK_FAMILY_HOOD = 2;
+  LOOK_FAMILY_BRIMMED_HELM = 3;
+  LOOK_FAMILY_CLOSED_HELM = 4;
+  LOOK_FAMILY_CROWN = 5;
+  LOOK_FAMILY_JERKIN = 6;
+  LOOK_FAMILY_ROBE = 7;
+  LOOK_FAMILY_COAT = 8;
+  LOOK_FAMILY_HAUBERK = 9;
+  LOOK_FAMILY_WRAP = 10;
+  LOOK_FAMILY_TROUSERS = 11;
+  LOOK_FAMILY_LEGGINGS = 12;
+  LOOK_FAMILY_GLOVES = 13;
+  LOOK_FAMILY_REINFORCED_GLOVES = 14;
+  LOOK_FAMILY_SHOES = 15;
+  LOOK_FAMILY_BOOTS = 16;
+}
+
+enum LookMaterial {
+  LOOK_MATERIAL_UNSPECIFIED = 0;
+  LOOK_MATERIAL_CLOTH = 1;
+  LOOK_MATERIAL_FELT = 2;
+  LOOK_MATERIAL_FLEECE = 3;
+  LOOK_MATERIAL_HIDE = 4;
+  LOOK_MATERIAL_LEATHER = 5;
+  LOOK_MATERIAL_MAIL = 6;
+  LOOK_MATERIAL_METAL = 7;
+  LOOK_MATERIAL_WOOD = 8;
+  LOOK_MATERIAL_BONE = 9;
+}
+
+enum LookColour {
+  LOOK_COLOUR_UNSPECIFIED = 0;
+  LOOK_COLOUR_UNDYED = 1;
+  LOOK_COLOUR_BLEACHED = 2;
+  LOOK_COLOUR_SOOT = 3;
+  LOOK_COLOUR_WARM_GREY = 4;
+  LOOK_COLOUR_BROWN = 5;
+  LOOK_COLOUR_FADED_BLUE = 6;
+  LOOK_COLOUR_OLIVE = 7;
+  LOOK_COLOUR_RUST = 8;
+  LOOK_COLOUR_IRON = 9;
+}
+
+enum LookDetail {
+  LOOK_DETAIL_UNSPECIFIED = 0;
+  LOOK_DETAIL_PLAIN = 1;
+  LOOK_DETAIL_RINGED = 2;
+  LOOK_DETAIL_STUDDED = 3;
+  LOOK_DETAIL_BANDED = 4;
+  LOOK_DETAIL_QUILTED = 5;
+  LOOK_DETAIL_EMBROIDERED = 6;
+  LOOK_DETAIL_WORN = 7;
+  LOOK_DETAIL_KNUCKLEBONE_CROWN = 8;
+  LOOK_DETAIL_GREYCOAT = 9;
+  LOOK_DETAIL_CHIEFTAIN_CLEAVER = 10;
+  LOOK_DETAIL_WARCALLER_CLEAVER = 11;
+  LOOK_DETAIL_PATE_CLEAVER = 12;
+  LOOK_DETAIL_WARDENS_BULWARK = 13;
+  LOOK_DETAIL_GRIMTUSK_TUSKBLADE = 14;
+  LOOK_DETAIL_DESERTERS_BLADE = 15;
+  LOOK_DETAIL_GRIMTUSK_MANTLE = 16;
+  LOOK_DETAIL_CHIEFS_MANTLE = 17;
+  LOOK_DETAIL_DEEPDWELLER_HAUBERK = 18;
+  LOOK_DETAIL_MOUNDHIDE_HAUBERK = 19;
+  LOOK_DETAIL_LICHEN_COWL = 20;
+  // gnarled is a held staff's only: knotted, twisted wood.
+  LOOK_DETAIL_GNARLED = 21;
+}
+
+// CaveLook is the cave branch of an AreaLook, in words from closed lists.
+// formation is how the rock was formed, apart from the room's shape: natural
+// or cut. shape is chamber, gallery, passage, squeeze, pocket, shaft, pit or
+// mouth. rock is limestone. surface is rubble, spoil, trodden or wet-stone.
+// wear is new, weathered or old. ambient_pct (1 to 100, 0 when unsaid) is the floor of
+// light the place keeps, in percent of a standard light. The zone's defaults are already filled in.
+// props are on floor areas, or on an outdoor zone's town, road, forest, ford,
+// bridge and water areas, whose branch has props and nothing else.
+// The look goes to every client, its note included: no Designer-only fact is
+// ever in it.
+message CaveLook {
+  string formation = 1;
+  string shape = 2;
+  string rock = 3;
+  string surface = 4;
+  string wear = 5;
+  repeated CaveProp props = 6;
+  sint64 ambient_pct = 7;
+}
+
+// CaveProp is a prop or a light at a fixed anchor of its area, or of its
+// zone's own ground (ZoneMap.props). id is unique in the zone. kind is
+// stone-ring, flame, sleeping-hollow, soot, board, sack, spill, midden,
+// tally-wall, pebbles, iron-store, lamp-beds, sealed-fill, sorting-shelf,
+// spoil-heap, tallow, daylight, punt, net, eel-trap, broken-wheel, bedroll,
+// torch, carrying-poles, sack-heap, cooking-stone, log-seat, handcart,
+// stake-rack, charred-beam, fallen-stones, rotted-rail, handprint, oars,
+// log-rollers, reed-heap, barrel, tar-pot, tether-stake, trough,
+// sailcloth-iron, doorstep, lintel, well-head, cart-wheel, rope-coil,
+// haul-rope, boat-hook, mooring-post, gangplank, worn-mark, lamp or chest (any kind
+// in a cave or outdoors; daylight in a cave only). Only punt, net, eel-trap,
+// broken-wheel, reed-heap, doorstep, lintel, well-head, cart-wheel, haul-rope
+// and mooring-post stand in water or a ford. A prop is scenery and blocks
+// nothing. pos is the anchor, in millimetres. facing_deg (0 to 359) is the
+// way the prop faces, where it matters, and absent otherwise. radius_mm is
+// the prop's own size. patched, open and stacked are for a sack. light is on
+// flame, tallow, lamp-beds, torch, lamp and daylight only, at the same anchor.
+message CaveProp {
+  string id = 1;
+  string kind = 2;
+  Pos pos = 3;
+  optional sint64 facing_deg = 4;
+  sint64 radius_mm = 5;
+  bool patched = 6;
+  bool open = 7;
+  bool stacked = 8;
+  CaveLight light = 9;
+}
+
+// CaveLight is the light a prop gives: it reaches reach_mm (for daylight, how
+// far it fades from its portal), at strength_pct of a standard light at its
+// own spot, and flickers when flicker is set. portal is a door id of the zone,
+// for daylight only: the door the light comes from.
+message CaveLight {
+  sint64 reach_mm = 1;
+  sint64 strength_pct = 2;
+  bool flicker = 3;
+  string portal = 4;
+}
+
+// CarriedLight is a figure's light. strength is faint, small, medium or
+// wide; colour is warm or cold; origin is off_hand, head or body (a neck charm
+// glows at the body). Words, so a client that does not know one can ignore it.
+message CarriedLight {
+  string strength = 1;
+  string colour = 2;
+  string origin = 3;
+}
+
+// ChangeBody changes the body of one of the account's own characters: the
+// owner's one free change. It is sent after hello and before select, by the owner only
+// (a credential that was issued for a character may play it but not change its body;
+// one that created it may), while the character is not in play, and only while the
+// server lists two bodies (Welcome.bodies). It is answered with body_changed or an
+// error (ERROR_CODE_BODY_REFUSED, message: not_permitted, unknown_body, same_body,
+// switch_closed, in_play, used or try_again). Sending it again after a lost answer
+// is safe: a change already made is answered body_changed and uses no second choice.
+message ChangeBody {
+  string character = 1;
+  BodyType body_type = 2;
+}
+
+// BodyChanged answers change_body: the character has the body now.
+message BodyChanged {
+  string character = 1;
+  BodyType body_type = 2;
+}
+
+// ChangeHair changes the hair of one of the account's own characters: its
+// style and colour, both given (empty is the default for either). It is free and may
+// be made any number of times. It is sent after hello and before select, by the owner
+// only (a credential that was issued for a character may play it but not change its
+// hair; one that created it may), while the character is not in play. It is answered
+// with hair_changed or an error (ERROR_CODE_HAIR_REFUSED, message: not_permitted,
+// unknown_style, unknown_colour, in_play or try_again). Asking for the hair
+// the character has is answered hair_changed, so sending it again after a lost answer
+// is safe. The character shows the hair to everyone from its next entry into play.
+message ChangeHair {
+  string character = 1;
+  string hair_style = 2;
+  string hair_colour = 3;
+}
+
+// HairChanged answers change_hair: the character has this hair now.
+message HairChanged {
+  string character = 1;
+  string hair_style = 2;
+  string hair_colour = 3;
+}
+
+// SkinTone is one entry of Welcome.skin_tones: the stable id the messages
+// carry and the name a client shows.
+message SkinTone {
+  string id = 1;
+  string name = 2;
+}
+
+// ChangeFace changes the face and skin tone of one of the account's own characters,
+// both given (empty is the default for either). Free, as often as the
+// owner likes, by the rules of change_hair: the owner's own session only (not a
+// credential issued for the character); out of play it is answered by the store, in
+// play (the connection's own character) by the simulation, which refuses it in combat
+// (in_combat) and while dead (dead), and allows one accepted change of hair, face or
+// skin tone per 5 s (too_soon). Asking for what the character has is answered
+// face_changed and starts no cooldown. Refusals are ERROR_CODE_FACE_REFUSED with
+// not_permitted, unknown_face, unknown_skin_tone, unknown_beard, in_play or
+// try_again, or the simulation's reason.
+//
+// beard is the beard the character is to have, one of Welcome.beards or
+// empty for the default; absent, as from a client that predates beards, the
+// character keeps the beard it has. A beard is the face's, so it is changed with the
+// face, under the same rules and the same shared cooldown.
+message ChangeFace {
+  string character = 1;
+  string face = 2;
+  string skin_tone = 3;
+  optional string beard = 4;
+}
+
+// FaceChanged answers change_face: the character has this face, skin tone and beard
+// now.
+message FaceChanged {
+  string character = 1;
+  string face = 2;
+  string skin_tone = 3;
+  string beard = 4;
+}
